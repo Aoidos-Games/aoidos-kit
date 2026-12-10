@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Aoidos 组织级媒体抽象与 FFmpeg (LGPL) / libass (ISC) 纯 C FFI 安全隔离层（零 cxx）"
 
 [features]
