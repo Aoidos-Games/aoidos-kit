@@ -88,7 +88,12 @@ fn dispatch() -> Result {
                 "aoidos-platform",
                 "--all-features",
             ]))?;
-            hooks::check_build(&project, XTASK_PACKAGE, HOOK_BINARY)
+            command::run(
+                project
+                    .cargo()
+                    .args(["test", "-p", "aoidos-xtask", "--all-features"]),
+            )?;
+            hooks::check_build(&project, XTASK_PACKAGE, HOOK_BINARY, false)
         }
         Some("ub-check") => {
             reject_extra_args("ub-check", &args[1..])?;
@@ -111,8 +116,12 @@ fn dispatch() -> Result {
             HOOK_BINARY,
         ),
         Some("hooks") => match &args[1..] {
-            [sub] if sub == "install" => hooks::install(&project, XTASK_PACKAGE, HOOK_BINARY),
-            [sub] if sub == "check" => hooks::check_build(&project, XTASK_PACKAGE, HOOK_BINARY),
+            [sub] if sub == "install" => {
+                hooks::install(&project, XTASK_PACKAGE, HOOK_BINARY, false)
+            }
+            [sub] if sub == "check" => {
+                hooks::check_build(&project, XTASK_PACKAGE, HOOK_BINARY, false)
+            }
             other => Err(format!("未知 hooks 参数：{other:?}\n{}", usage()).into()),
         },
         _ => Err(usage().into()),

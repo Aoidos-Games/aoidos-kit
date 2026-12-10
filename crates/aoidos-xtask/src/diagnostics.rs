@@ -80,6 +80,45 @@ pub fn miri(project: &Project, spec: &MiriSpec<'_>) -> Result {
     Ok(())
 }
 
+/// 使用锁定的 nightly 工具链与 AddressSanitizer（`-Zsanitizer=address -Zbuild-std`）运行指定包测试。
+///
+/// 当前支持 `x86_64-unknown-linux-gnu` 与 `aarch64-apple-darwin` 宿主。
+///
+/// # Errors
+/// 宿主不支持、组件安装失败或任一 sanitizer 测试失败时返回错误。
+pub fn sanitize(project: &Project, packages: &[&str], locked: bool) -> Result {
+    let output = command::output(
+        project
+            .command("rustc")
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .arg("-vV"),
+    )?;
+    let version = String::from_utf8(output.stdout)?;
+    let host = version
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .ok_or("rustc -vV 缺少 host 字段")?;
+    if !matches!(host, "x86_64-unknown-linux-gnu" | "aarch64-apple-darwin") {
+        return Err(format!("当前未接入 {host} 的 Rust AddressSanitizer").into());
+    }
+
+    ensure_rustup_components(project, NIGHTLY, &["rust-src"])?;
+    let mut cmd = project.command("cargo");
+    cmd.env("RUSTUP_TOOLCHAIN", NIGHTLY)
+        .env("CARGO_TARGET_DIR", project.root().join("target/asan"))
+        .env("CARGO_ENCODED_RUSTFLAGS", "-Zsanitizer=address")
+        .env("CARGO_ENCODED_RUSTDOCFLAGS", "-Zsanitizer=address")
+        .arg("test");
+    if locked {
+        cmd.arg("--locked");
+    }
+    for package in packages {
+        cmd.args(["-p", package]);
+    }
+    cmd.args(["-Zbuild-std", "--target", host]);
+    command::run(&mut cmd)
+}
+
 /// 运行 `cargo-llvm-cov` 生成全 workspace 覆盖率报告并输出与 `baseline_pct` 的差值。
 ///
 /// # Errors
@@ -235,6 +274,7 @@ mod tests {
                 name: "aoidos-platform".to_owned(),
                 manifest_path: PathBuf::from("/repo/crates/aoidos-platform/Cargo.toml"),
                 directory: PathBuf::from("/repo/crates/aoidos-platform"),
+                targets: Vec::new(),
                 dependencies: Vec::new(),
             }],
         };

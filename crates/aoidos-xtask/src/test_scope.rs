@@ -88,7 +88,7 @@ pub fn verify_changed(
         command::run(&mut test)?;
     }
     if plan.full_scope || plan.hooks {
-        hooks::check_build(project, xtask_package, hook_binary)?;
+        hooks::check_build(project, xtask_package, hook_binary, false)?;
     }
     Ok(())
 }
@@ -235,6 +235,7 @@ mod tests {
                     name: "aoidos-platform".to_owned(),
                     manifest_path: PathBuf::from("/repo/crates/aoidos-platform/Cargo.toml"),
                     directory: PathBuf::from("/repo/crates/aoidos-platform"),
+                    targets: Vec::new(),
                     dependencies: Vec::new(),
                 },
                 WorkspacePackage {
@@ -242,6 +243,7 @@ mod tests {
                     name: "aoidos-xtask".to_owned(),
                     manifest_path: PathBuf::from("/repo/crates/aoidos-xtask/Cargo.toml"),
                     directory: PathBuf::from("/repo/crates/aoidos-xtask"),
+                    targets: Vec::new(),
                     dependencies: vec![DeclaredDependency {
                         name: "aoidos-platform".to_owned(),
                         path: Some(PathBuf::from("/repo/crates/aoidos-platform")),
@@ -256,6 +258,7 @@ mod tests {
                     name: "aoidos-foundation".to_owned(),
                     manifest_path: PathBuf::from("/repo/crates/aoidos-foundation/Cargo.toml"),
                     directory: PathBuf::from("/repo/crates/aoidos-foundation"),
+                    targets: Vec::new(),
                     dependencies: Vec::new(),
                 },
             ],

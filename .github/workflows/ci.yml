@@ -89,6 +89,7 @@ jobs:
         run: |
           cargo test --workspace
           cargo test -p aoidos-platform --all-features
+          cargo test -p aoidos-xtask --all-features
 
       - if: success()
         uses: ./.github/actions/rust-deps-cache
