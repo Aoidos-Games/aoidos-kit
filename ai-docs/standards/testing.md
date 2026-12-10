@@ -1,0 +1,13 @@
+# 测试规范
+
+## 目录与隔离
+
+- 单元测试优先放在独立的 `module/tests.rs` 或 `tests.rs`；小型单文件自包含模块可使用内联 `#[cfg(test)]`（当前 `aoidos-platform` 与 `aoidos-foundation` 各模块采用内联单测）。
+- 涉及临时目录的测试必须使用 RAII `Drop` 守卫与唯一计数命名（如 `aoidos-platform/src/fs.rs` 的 `Scratch` 守卫），避免 panic 残留脏目录。
+- **Miri 隔离门控**：本仓库所有纯 Rust crate 均应兼容 Miri。凡触发宿主 syscall（如 `Path::canonicalize`、符号链接创建、真实临时目录读写）的测试必须标注 `#[cfg(all(test, not(miri)))]` 或 `#[cfg(not(miri))]`，并同步门控仅由其使用的 `use` 导入。
+
+## 断言质量与行为覆盖
+
+- 同时覆盖正常、边界、拒绝与跨平台路径分支（含 Windows 反斜杠、盘符冒号、非 UTF-8、符号链接逃逸、`CRLF`/`CR`/`LF` 与缺失/相对环境变量）。
+- **禁止弱断言与 Assertion Roulette**：拒绝仅用裸 `.is_err()` 验证错误分支或无上下文复合 `assert!`，优先精确比对错误变体或错误片段。
+- 全工作区第一方生产代码沿用组织 **85% 行覆盖率**基准。

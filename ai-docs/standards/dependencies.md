@@ -1,0 +1,16 @@
+# 依赖管理
+
+## 版本基线
+
+日常工具链遵循 Aoidos-Games 统一设计：`rust-toolchain.toml` 固定 Rust `1.100.1`、`rustfmt` 与 `clippy`；workspace 使用 Rust 2024 与 `resolver = "3"`。
+
+| Crate | 直接依赖 | 约束与用途 |
+| --- | --- | --- |
+| `aoidos-platform` | 无 | 纯标准库，永久保持零外部依赖。 |
+| `aoidos-foundation` | `glam = "=0.33.12"` | MIT 或 Apache-2.0，与 `aoidos-historia` 所锁定的 Bevy `0.20.1` 解析的 `glam` 版本严格对齐。 |
+
+## 依赖准入原则
+
+- 优先用 Rust 标准库实现；新增第三方依赖必须登记实际消费者、许可证（须在 `deny.toml` 允许列表内）、MSRV、feature 集与验收用例。
+- 所有依赖均通过 `deny.toml` 执行 RustSec 公告、宽松许可证、重复版本与未知来源检查。
+- 禁止引入任何需要 C/C++ 系统库或原生 SDK 链接的重型依赖（原生二进制运行时由 `aoidos-sdk` 承接）。
