@@ -56,9 +56,7 @@ impl Tool {
             return Ok(binary);
         }
 
-        let parent = dir
-            .parent()
-            .ok_or("工具安装目录缺少父路径")?;
+        let parent = dir.parent().ok_or("工具安装目录缺少父路径")?;
         fs::create_dir_all(parent)?;
         let staging = Staging::create(parent, self.crate_name())?;
         command::run(
@@ -128,10 +126,7 @@ impl Staging {
         fs::create_dir_all(parent)?;
         loop {
             let serial = NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!(
-                ".{label}.staging.{}-{serial}",
-                std::process::id()
-            ));
+            let path = parent.join(format!(".{label}.staging.{}-{serial}", std::process::id()));
             match fs::create_dir(&path) {
                 Ok(()) => return Ok(Self { path }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,

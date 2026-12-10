@@ -13,9 +13,8 @@ pub mod text;
 
 pub use dirs::{config_dir, config_dir_for, data_dir, data_dir_for};
 pub use fs::{
-    ContainmentError, FileIdentity, canonical_directory, contained_path,
-    create_dir_with_unix_mode, exists_without_following, file_identity, same_canonical_path,
-    set_unix_mode,
+    ContainmentError, FileIdentity, canonical_directory, contained_path, create_dir_with_unix_mode,
+    exists_without_following, file_identity, same_canonical_path, set_unix_mode,
 };
 pub use host::{
     HOST_ARCH, HOST_OS, HOST_OS_NAME, HOST_USES_MSVC_ABI, HostOs, executable_extension_matches,

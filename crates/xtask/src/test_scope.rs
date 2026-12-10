@@ -78,11 +78,13 @@ pub(crate) fn verify_changed(project: &Project, base: Option<&str>) -> Result {
 fn collect_changed_paths(project: &Project, base: Option<&str>) -> Result<Vec<String>> {
     let mut paths = BTreeSet::new();
     let reference = base.unwrap_or("HEAD");
-    if let Ok(output) = command::output(
-        project
-            .command("git")
-            .args(["diff", "--name-only", reference]),
-    ) {
+    if let Ok(output) =
+        command::output(
+            project
+                .command("git")
+                .args(["diff", "--name-only", reference]),
+        )
+    {
         for line in String::from_utf8_lossy(&output.stdout).lines() {
             let trimmed = line.trim();
             if !trimmed.is_empty() {
@@ -90,11 +92,13 @@ fn collect_changed_paths(project: &Project, base: Option<&str>) -> Result<Vec<St
             }
         }
     }
-    if let Ok(output) = command::output(
-        project
-            .command("git")
-            .args(["ls-files", "--others", "--exclude-standard"]),
-    ) {
+    if let Ok(output) =
+        command::output(
+            project
+                .command("git")
+                .args(["ls-files", "--others", "--exclude-standard"]),
+        )
+    {
         for line in String::from_utf8_lossy(&output.stdout).lines() {
             let trimmed = line.trim();
             if !trimmed.is_empty() {
@@ -153,7 +157,11 @@ pub(crate) fn plan_for_paths(
         }
         if matches!(
             normalized.as_str(),
-            "Cargo.toml" | "Cargo.lock" | "rust-toolchain.toml" | "deny.toml" | ".cargo/config.toml"
+            "Cargo.toml"
+                | "Cargo.lock"
+                | "rust-toolchain.toml"
+                | "deny.toml"
+                | ".cargo/config.toml"
         ) || normalized.starts_with(".github/")
         {
             plan.full_scope = true;

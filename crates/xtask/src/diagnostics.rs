@@ -46,17 +46,17 @@ pub(crate) fn miri(project: &Project) -> Result {
         command::run(miri_command().arg("setup"))?;
     }
 
-    let mut test_cmd = miri_command();
-    test_cmd.arg("test");
-    for package in MIRI_PACKAGES {
-        test_cmd.args(["-p", package]);
-        if package == "xtask" {
-            test_cmd.args(["--bin", "xtask"]);
-        } else {
-            test_cmd.arg("--lib");
-        }
+    let mut lib_cmd = miri_command();
+    lib_cmd.arg("test");
+    for package in MIRI_PACKAGES.iter().copied().filter(|pkg| *pkg != "xtask") {
+        lib_cmd.args(["-p", package]);
     }
-    command::run(&mut test_cmd)
+    lib_cmd.arg("--lib");
+    command::run(&mut lib_cmd)?;
+
+    let mut xtask_cmd = miri_command();
+    xtask_cmd.args(["test", "-p", "xtask", "--bin", "xtask"]);
+    command::run(&mut xtask_cmd)
 }
 
 pub(crate) fn coverage(project: &Project) -> Result {
@@ -165,7 +165,10 @@ fn format_coverage_summary(
         total_count += count;
         let pct = percentage(*covered, *count);
         let delta = pct - LINE_BASELINE;
-        let _ = writeln!(out, "  {name:<20} {covered:>5}/{count:<5} ({pct:5.1}%, 差值 {delta:+5.1}%)");
+        let _ = writeln!(
+            out,
+            "  {name:<20} {covered:>5}/{count:<5} ({pct:5.1}%, 差值 {delta:+5.1}%)"
+        );
     }
     let total_pct = percentage(total_covered, total_count);
     let total_delta = total_pct - LINE_BASELINE;
