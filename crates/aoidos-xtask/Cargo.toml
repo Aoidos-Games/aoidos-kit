@@ -1,0 +1,18 @@
+[package]
+name = "aoidos-xtask"
+description = "Reusable workspace quality, layering, Miri, coverage, dependency audit, incremental scope, and Git hooks library for Aoidos repositories"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+path = "src/xtask.rs"
+
+[dependencies]
+aoidos-platform = { path = "../aoidos-platform" }
+serde_json = "=1.0.157"
+
+[lints]
+workspace = true

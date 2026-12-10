@@ -1,52 +1,98 @@
-//! 统一调用并解析 `cargo metadata`，供分层检查复用。
+//! 统一调用并解析 `cargo metadata`，供分层检查、覆盖率统计与测试范围规划复用。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
 
-use crate::paths::Project;
+use crate::paths::{self, Project};
 use crate::{Result, command};
 
 /// 从 `cargo metadata --no-deps` 提取的 workspace 成员集合。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WorkspaceMetadata {
-    pub(crate) packages: Vec<WorkspacePackage>,
+pub struct WorkspaceMetadata {
+    /// workspace 成员包列表。
+    pub packages: Vec<WorkspacePackage>,
 }
 
 /// 单个 workspace 成员包的路径与直接依赖声明。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WorkspacePackage {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) manifest_path: PathBuf,
-    pub(crate) directory: PathBuf,
-    pub(crate) dependencies: Vec<DeclaredDependency>,
+pub struct WorkspacePackage {
+    /// Cargo 包唯一 ID。
+    pub id: String,
+    /// 包名。
+    pub name: String,
+    /// `Cargo.toml` 绝对路径。
+    pub manifest_path: PathBuf,
+    /// 包所在目录。
+    pub directory: PathBuf,
+    /// 直接依赖声明列表。
+    pub dependencies: Vec<DeclaredDependency>,
 }
 
 /// `Cargo.toml` 中声明的单个直接依赖条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DeclaredDependency {
-    pub(crate) name: String,
-    pub(crate) path: Option<PathBuf>,
-    pub(crate) kind: Option<String>,
-    pub(crate) optional: bool,
-    pub(crate) target: Option<String>,
-    pub(crate) rename: Option<String>,
+pub struct DeclaredDependency {
+    /// 真实依赖包名。
+    pub name: String,
+    /// 若为路径依赖则记录其路径。
+    pub path: Option<PathBuf>,
+    /// 依赖类型（`None` 表示 normal，`Some("dev")` / `Some("build")`）。
+    pub kind: Option<String>,
+    /// 是否为可选依赖。
+    pub optional: bool,
+    /// 目标平台限定表达式。
+    pub target: Option<String>,
+    /// 重命名别名。
+    pub rename: Option<String>,
 }
 
 impl WorkspaceMetadata {
     /// 执行 `cargo metadata --no-deps --format-version 1` 并解析 workspace 成员。
-    pub(crate) fn load_no_deps(project: &Project) -> Result<Self> {
+    ///
+    /// # Errors
+    /// `cargo metadata` 执行失败或 JSON 结构不合法时返回错误。
+    pub fn load_no_deps(project: &Project) -> Result<Self> {
         let mut cargo = project.cargo();
         let raw = load_raw_with(&mut cargo, "--no-deps")?;
         parse_workspace_metadata(&raw).map_err(Into::into)
     }
+
+    /// 识别指定成员对其他 workspace 成员的路径依赖。
+    pub fn workspace_dependencies<'a>(&'a self, package: &'a WorkspacePackage) -> Vec<&'a str> {
+        let member_dirs: BTreeMap<&str, PathBuf> = self
+            .packages
+            .iter()
+            .map(|member| {
+                (
+                    member.name.as_str(),
+                    paths::normalize_path(&member.directory),
+                )
+            })
+            .collect();
+        let mut result = Vec::new();
+        for dependency in &package.dependencies {
+            let Some(member_dir) = member_dirs.get(dependency.name.as_str()) else {
+                continue;
+            };
+            if dependency
+                .path
+                .as_deref()
+                .is_some_and(|path| paths::normalize_path(path) == *member_dir)
+            {
+                result.push(dependency.name.as_str());
+            }
+        }
+        result
+    }
 }
 
 /// 执行指定 scope（如 `--no-deps` 或 `--all-features`）的 `cargo metadata` 并返回原始 JSON。
-pub(crate) fn load_raw(project: &Project, scope: &str) -> Result<Value> {
+///
+/// # Errors
+/// `cargo metadata` 执行失败或 JSON 解析失败时返回错误。
+pub fn load_raw(project: &Project, scope: &str) -> Result<Value> {
     let mut cargo = project.cargo();
     load_raw_with(&mut cargo, scope)
 }
@@ -58,7 +104,10 @@ fn load_raw_with(cargo: &mut Command, scope: &str) -> Result<Value> {
 }
 
 /// 纯函数解析 `cargo metadata --format-version 1` JSON 中的 workspace 成员。
-pub(crate) fn parse_workspace_metadata(
+///
+/// # Errors
+/// 必需字段缺失或类型不匹配时返回可读错误说明。
+pub fn parse_workspace_metadata(
     metadata: &Value,
 ) -> std::result::Result<WorkspaceMetadata, String> {
     let mut member_ids = required_array(metadata, "workspace_members")?
@@ -142,10 +191,11 @@ fn parse_dependencies(package: &Value) -> std::result::Result<Vec<DeclaredDepend
         .collect()
 }
 
-pub(crate) fn required_array<'a>(
-    value: &'a Value,
-    key: &str,
-) -> std::result::Result<&'a [Value], String> {
+/// 读取 JSON 对象中的必需数组字段。
+///
+/// # Errors
+/// 字段缺失或非数组时返回错误。
+pub fn required_array<'a>(value: &'a Value, key: &str) -> std::result::Result<&'a [Value], String> {
     value
         .get(key)
         .and_then(Value::as_array)
@@ -153,10 +203,11 @@ pub(crate) fn required_array<'a>(
         .ok_or_else(|| format!("metadata 字段 {key} 缺失或不是数组"))
 }
 
-pub(crate) fn required_string<'a>(
-    value: &'a Value,
-    key: &str,
-) -> std::result::Result<&'a str, String> {
+/// 读取 JSON 对象中的必需字符串字段。
+///
+/// # Errors
+/// 字段缺失或非字符串时返回错误。
+pub fn required_string<'a>(value: &'a Value, key: &str) -> std::result::Result<&'a str, String> {
     value
         .get(key)
         .and_then(Value::as_str)
@@ -172,11 +223,11 @@ mod tests {
     use super::parse_workspace_metadata;
 
     #[test]
-    fn parses_workspace_members_and_declared_dependencies() -> Result<(), String> {
+    fn parses_workspace_members_and_workspace_dependencies() -> Result<(), String> {
         let raw = json!({
             "workspace_members": [
                 "path+file:///repo/crates/aoidos-platform#aoidos-platform@0.1.0",
-                "path+file:///repo/crates/xtask#xtask@0.1.0"
+                "path+file:///repo/crates/aoidos-xtask#aoidos-xtask@0.1.0"
             ],
             "packages": [
                 {
@@ -186,13 +237,13 @@ mod tests {
                     "dependencies": []
                 },
                 {
-                    "id": "path+file:///repo/crates/xtask#xtask@0.1.0",
-                    "name": "xtask",
-                    "manifest_path": "/repo/crates/xtask/Cargo.toml",
+                    "id": "path+file:///repo/crates/aoidos-xtask#aoidos-xtask@0.1.0",
+                    "name": "aoidos-xtask",
+                    "manifest_path": "/repo/crates/aoidos-xtask/Cargo.toml",
                     "dependencies": [
                         {
                             "name": "aoidos-platform",
-                            "path": "/repo/crates/xtask/../aoidos-platform",
+                            "path": "/repo/crates/aoidos-xtask/../aoidos-platform",
                             "kind": null,
                             "optional": false,
                             "target": null,
@@ -209,12 +260,15 @@ mod tests {
             workspace.packages[0].directory,
             PathBuf::from("/repo/crates/aoidos-platform")
         );
-        assert_eq!(workspace.packages[1].dependencies.len(), 1);
+        assert_eq!(
+            workspace.workspace_dependencies(&workspace.packages[1]),
+            vec!["aoidos-platform"]
+        );
         Ok(())
     }
 
     #[test]
-    fn rejects_missing_workspace_member_or_required_fields() {
+    fn rejects_missing_workspace_member() {
         let missing_member = json!({
             "workspace_members": ["missing#0.1.0"],
             "packages": []

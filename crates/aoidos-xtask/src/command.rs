@@ -1,13 +1,16 @@
-//! 执行子进程并保留退出状态与诊断输出。
+//! 执行子进程并保留退出状态、超时清理与诊断输出。
 
 use std::fmt;
 use std::process::{Command, ExitStatus, Output};
+use std::time::Duration;
 
 use crate::Result;
 
+/// 子进程以非零状态退出时的结构化失败信息。
 #[derive(Debug)]
-pub(crate) struct Failure {
-    pub(crate) status: ExitStatus,
+pub struct Failure {
+    /// 子进程原始退出状态，可供顶层透传退出码。
+    pub status: ExitStatus,
     command: String,
     diagnostic: String,
 }
@@ -40,14 +43,22 @@ fn require_success(command: &Command, status: ExitStatus, diagnostic: String) ->
     }))
 }
 
-pub(crate) fn run(command: &mut Command) -> Result {
+/// 透传 stdio 运行子进程并要求成功退出。
+///
+/// # Errors
+/// 子进程无法启动或退出码非零时返回错误。
+pub fn run(command: &mut Command) -> Result {
     let status = command
         .status()
         .map_err(|error| format!("Could not start {}: {error}", description(command)))?;
     require_success(command, status, String::new())
 }
 
-pub(crate) fn output(command: &mut Command) -> Result<Output> {
+/// 捕获 stdout/stderr 运行子进程并要求成功退出。
+///
+/// # Errors
+/// 子进程无法启动或退出码非零时返回包含输出诊断的错误。
+pub fn output(command: &mut Command) -> Result<Output> {
     let output = command
         .output()
         .map_err(|error| format!("Could not start {}: {error}", description(command)))?;
@@ -63,4 +74,14 @@ pub(crate) fn output(command: &mut Command) -> Result<Output> {
         )?;
     }
     Ok(output)
+}
+
+/// 在给定超时内运行子进程；超时时终止整个进程树并返回错误。
+///
+/// # Errors
+/// 子进程启动失败、超时或退出码非零时返回错误。
+pub fn timed(command: &mut Command, timeout: Duration) -> Result {
+    let status = aoidos_platform::run_with_timeout(command, timeout)
+        .map_err(|error| format!("{}: {error}", description(command)))?;
+    require_success(command, status, String::new())
 }

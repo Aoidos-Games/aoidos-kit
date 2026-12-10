@@ -5,20 +5,29 @@ use std::path::Path;
 
 use aoidos_platform::display_portable_path;
 
+use crate::layering::LayeringPolicy;
 use crate::metadata::WorkspaceMetadata;
 use crate::paths::Project;
-use crate::{Result, command, hooks, layering};
+use crate::{Result, command, hooks, layering, run_clippy, run_format};
 
 /// 根据变更路径集合计算出的增量验证计划。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ChangePlan {
-    pub(crate) full_scope: bool,
-    pub(crate) docs_only: bool,
-    pub(crate) hooks: bool,
-    pub(crate) packages: BTreeSet<String>,
+pub struct ChangePlan {
+    /// 是否回退全工作区范围。
+    pub full_scope: bool,
+    /// 是否仅包含 Markdown / `LICENSE` 纯文档变更。
+    pub docs_only: bool,
+    /// 是否需要复核 Git hook 编译。
+    pub hooks: bool,
+    /// 直接受影响及其反向依赖闭包内的 workspace 包名集合。
+    pub packages: BTreeSet<String>,
 }
 
-pub(crate) fn print_plan(project: &Project, base: Option<&str>) -> Result {
+/// 打印当前工作树（或相对 `base`）的增量验证计划。
+///
+/// # Errors
+/// `cargo metadata` 加载失败时返回错误。
+pub fn print_plan(project: &Project, base: Option<&str>) -> Result {
     let changed = collect_changed_paths(project, base)?;
     let metadata = WorkspaceMetadata::load_no_deps(project)?;
     let plan = plan_for_paths(&changed, &metadata, project.root());
@@ -33,7 +42,17 @@ pub(crate) fn print_plan(project: &Project, base: Option<&str>) -> Result {
     Ok(())
 }
 
-pub(crate) fn verify_changed(project: &Project, base: Option<&str>) -> Result {
+/// 对当前工作树变更依次执行增量格式、分层检查、受影响包 Clippy / 测试与 Git hook 构建检查。
+///
+/// # Errors
+/// 任一检查失败时返回错误。
+pub fn verify_changed(
+    project: &Project,
+    base: Option<&str>,
+    policy: &LayeringPolicy,
+    xtask_package: &str,
+    hook_binary: &str,
+) -> Result {
     let changed = collect_changed_paths(project, base)?;
     if changed.is_empty() {
         println!("当前工作树相对基线无变更，跳过增量验证。");
@@ -46,36 +65,39 @@ pub(crate) fn verify_changed(project: &Project, base: Option<&str>) -> Result {
         return Ok(());
     }
 
-    command::run(project.cargo().args(["fmt", "--all", "--", "--check"]))?;
-    layering::check(project)?;
+    run_format(project, true)?;
+    layering::check(project, policy)?;
 
-    let mut clippy = project.cargo();
-    clippy.arg("clippy");
-    let mut test = project.cargo();
-    test.arg("test");
-
-    if plan.full_scope {
-        clippy.arg("--workspace");
-        test.arg("--workspace");
+    let selected: Vec<String> = if plan.full_scope {
+        Vec::new()
     } else {
-        for pkg in &plan.packages {
-            clippy.args(["-p", pkg]);
-            test.args(["-p", pkg]);
-        }
-    }
-    clippy.args(["--all-targets", "--", "-D", "warnings"]);
+        plan.packages.iter().cloned().collect()
+    };
 
-    if plan.full_scope || !plan.packages.is_empty() {
-        command::run(&mut clippy)?;
+    if plan.full_scope || !selected.is_empty() {
+        run_clippy(project, &selected, false)?;
+        let mut test = project.cargo();
+        test.arg("test");
+        if plan.full_scope {
+            test.arg("--workspace");
+        } else {
+            for pkg in &selected {
+                test.args(["-p", pkg]);
+            }
+        }
         command::run(&mut test)?;
     }
     if plan.full_scope || plan.hooks {
-        hooks::check_build(project)?;
+        hooks::check_build(project, xtask_package, hook_binary)?;
     }
     Ok(())
 }
 
-fn collect_changed_paths(project: &Project, base: Option<&str>) -> Result<Vec<String>> {
+/// 通过 `git diff` 与未跟踪文件收集当前工作区变更路径。
+///
+/// # Errors
+/// 返回收集到的路径列表（Git 命令不可用时返回空列表）。
+pub fn collect_changed_paths(project: &Project, base: Option<&str>) -> Result<Vec<String>> {
     let mut paths = BTreeSet::new();
     let reference = base.unwrap_or("HEAD");
     if let Ok(output) =
@@ -110,7 +132,7 @@ fn collect_changed_paths(project: &Project, base: Option<&str>) -> Result<Vec<St
 }
 
 /// 纯函数：由变更相对路径与 workspace 元数据计算反向依赖闭包。
-pub(crate) fn plan_for_paths(
+pub fn plan_for_paths(
     changed_paths: &[String],
     metadata: &WorkspaceMetadata,
     root: &Path,
@@ -216,17 +238,10 @@ mod tests {
                     dependencies: Vec::new(),
                 },
                 WorkspacePackage {
-                    id: "foundation#0.1.0".to_owned(),
-                    name: "aoidos-foundation".to_owned(),
-                    manifest_path: PathBuf::from("/repo/crates/aoidos-foundation/Cargo.toml"),
-                    directory: PathBuf::from("/repo/crates/aoidos-foundation"),
-                    dependencies: Vec::new(),
-                },
-                WorkspacePackage {
-                    id: "xtask#0.1.0".to_owned(),
-                    name: "xtask".to_owned(),
-                    manifest_path: PathBuf::from("/repo/crates/xtask/Cargo.toml"),
-                    directory: PathBuf::from("/repo/crates/xtask"),
+                    id: "aoidos-xtask#0.1.0".to_owned(),
+                    name: "aoidos-xtask".to_owned(),
+                    manifest_path: PathBuf::from("/repo/crates/aoidos-xtask/Cargo.toml"),
+                    directory: PathBuf::from("/repo/crates/aoidos-xtask"),
                     dependencies: vec![DeclaredDependency {
                         name: "aoidos-platform".to_owned(),
                         path: Some(PathBuf::from("/repo/crates/aoidos-platform")),
@@ -235,6 +250,13 @@ mod tests {
                         target: None,
                         rename: None,
                     }],
+                },
+                WorkspacePackage {
+                    id: "foundation#0.1.0".to_owned(),
+                    name: "aoidos-foundation".to_owned(),
+                    manifest_path: PathBuf::from("/repo/crates/aoidos-foundation/Cargo.toml"),
+                    directory: PathBuf::from("/repo/crates/aoidos-foundation"),
+                    dependencies: Vec::new(),
                 },
             ],
         }
@@ -253,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn platform_change_expands_to_reverse_dependent_xtask() {
+    fn platform_change_expands_to_reverse_dependent_aoidos_xtask() {
         let plan = plan_for_paths(
             &["crates/aoidos-platform/src/path.rs".to_owned()],
             &sample_metadata(),
@@ -262,7 +284,7 @@ mod tests {
         assert!(!plan.docs_only);
         assert!(!plan.full_scope);
         assert!(plan.packages.contains("aoidos-platform"));
-        assert!(plan.packages.contains("xtask"));
+        assert!(plan.packages.contains("aoidos-xtask"));
         assert!(!plan.packages.contains("aoidos-foundation"));
     }
 

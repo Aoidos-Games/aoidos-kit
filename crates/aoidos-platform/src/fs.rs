@@ -142,6 +142,85 @@ pub fn create_dir_with_unix_mode(path: &Path, mode: u32) -> io::Result<()> {
     }
 }
 
+/// 删除已存在的单个文件；若目标不存在则视为空操作。
+///
+/// # Errors
+/// 除 `NotFound` 外的底层 I/O 错误将原样返回。
+pub fn remove_file_if_exists(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// 递归删除已存在的目录树；若目标不存在则视为空操作。
+///
+/// # Errors
+/// 除 `NotFound` 外的底层 I/O 错误将原样返回。
+pub fn remove_dir_all_if_exists(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// 在同目录写入唯一临时文件并重命名覆盖目标，降低半写入风险。
+///
+/// 若写入或重命名失败，临时文件会被自动清理，已有目标内容保持不变。
+///
+/// # Errors
+/// 目标缺少父目录、临时文件创建/写入失败或重命名失败时返回底层 I/O 错误。
+pub fn write_atomic_replace(target: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+    let parent = target.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "atomic write target has no parent directory",
+        )
+    })?;
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+
+    let (temp_path, mut file) = loop {
+        let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.tmp.{}-{serial}", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+
+    struct TempGuard(Option<PathBuf>);
+    impl Drop for TempGuard {
+        fn drop(&mut self) {
+            if let Some(path) = self.0.take() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    let mut guard = TempGuard(Some(temp_path.clone()));
+    file.write_all(contents.as_ref())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp_path, target)?;
+    guard.0 = None;
+    Ok(())
+}
+
 #[cfg(all(test, not(miri)))]
 #[allow(clippy::expect_used)]
 mod tests {
@@ -240,5 +319,25 @@ mod tests {
         {
             assert_eq!(file_identity(&metadata), None);
         }
+    }
+
+    #[test]
+    fn writes_atomically_and_removes_if_exists() {
+        let scratch = new_scratch();
+        let target = scratch.0.join("state.json");
+        write_atomic_replace(&target, b"v1").expect("write v1");
+        assert_eq!(fs::read(&target).expect("read v1"), b"v1");
+        write_atomic_replace(&target, b"v2").expect("replace v2");
+        assert_eq!(fs::read(&target).expect("read v2"), b"v2");
+
+        remove_file_if_exists(&target).expect("remove existing file");
+        remove_file_if_exists(&target).expect("remove missing file is noop");
+        assert!(!target.exists());
+
+        let dir = scratch.0.join("sub");
+        fs::create_dir(&dir).expect("create sub");
+        remove_dir_all_if_exists(&dir).expect("remove existing dir");
+        remove_dir_all_if_exists(&dir).expect("remove missing dir is noop");
+        assert!(!dir.exists());
     }
 }

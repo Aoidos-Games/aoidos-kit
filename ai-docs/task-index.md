@@ -22,6 +22,7 @@
 
 | 编号 | 任务 | 状态 | 依赖 | 交付 |
 | --- | --- | --- | --- | --- |
-| 001 | [Workspace 搭建与 L1 基础 crate 迁入](task/001-workspace-and-l1-migration.md) | `in-progress` | 无 | 纯 Rust Cargo Workspace、`aoidos-platform` 与 `aoidos-foundation` 迁入、`AGENTS.md` 与 `ai-docs/`（待在安装 Rust 工具链的环境执行编译与测试验证） |
-| 002 | [`xtask` 质量入口、Git hooks 与三平台 CI 接入](task/002-ci-and-xtask-tooling.md) | `in-progress` | 001 | `xtask`（`cargo quality`、`cargo lint layering --check`、`cargo ub-check`、`cargo dependency-audit`、`cargo hooks install`）、`.githooks/hooks.rs` 与三平台 GitHub Actions（待在具备 Rust 工具链环境实跑） |
-| 003 | [下游消费仓接入与单一权威源收口](task/003-consumer-integration.md) | `planned` | 002 | `aoidos-historia` 与 `aoidos-echo` 接入 `aoidos-kit`，并清理 `aoidos-historia` 内原有 L1 副本 |
+| 001 | [Workspace 搭建与 L1 基础 crate 迁入](task/001-workspace-and-l1-migration.md) | `done` | 无 | 纯 Rust Cargo Workspace、`aoidos-platform` 与 `aoidos-foundation` 迁入、`AGENTS.md` 与 `ai-docs/`（随 PR #1 合入） |
+| 002 | [`xtask` 质量入口、Git hooks 与三平台 CI 接入](task/002-ci-and-xtask-tooling.md) | `done` | 001 | `xtask`、`.githooks/hooks.rs` 与三平台 GitHub Actions（PR #1 全部 5 项检查通过并合入） |
+| 003 | [下游消费仓接入与单一权威源收口](task/003-consumer-integration.md) | `ready` | 002、004 | `aoidos-historia` 与 `aoidos-echo` 接入 `aoidos-kit`（`aoidos-platform`、`aoidos-foundation`、`aoidos-xtask`），并清理 `aoidos-historia` 内原有 L1 副本 |
+| 004 | [`aoidos-platform` 扩充与可复用 `aoidos-xtask` 抽离](task/004-reusable-xtask-and-platform-primitives.md) | `in-progress` | 001、002 | `aoidos-platform` 新增 `cache_dir` / 原子写入 / 超时进程树清理与可选 OS FFI feature；抽离跨仓库可复用 `aoidos-xtask` 库并将 `crates/xtask` 收薄 |

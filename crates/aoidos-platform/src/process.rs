@@ -1,7 +1,9 @@
 //! 宿主平台的进程执行与退出状态转换。
 
 use std::io;
-use std::process::{Child, Command, ExitCode, ExitStatus};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// 启动由调用方负责停止和回收的后台子进程。Windows 下不创建控制台窗口。
 ///
@@ -52,6 +54,58 @@ pub fn exec_or_wait(command: &mut Command) -> io::Result<ExitStatus> {
     #[cfg(not(unix))]
     {
         command.status()
+    }
+}
+
+/// 在给定超时内运行子进程；超时时终止整个进程树并返回 `TimedOut` 错误。
+///
+/// Unix 下会将子进程放入独立进程组以便整树清理；Windows 下调用 `taskkill.exe /F /T /PID`。
+///
+/// # Errors
+/// 子进程启动失败、状态查询失败或执行超时时返回底层 I/O 错误。
+pub fn run_with_timeout(command: &mut Command, timeout: Duration) -> io::Result<ExitStatus> {
+    let started = Instant::now();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.stdin(Stdio::null()).spawn()?;
+    loop {
+        match child.try_wait()? {
+            Some(status) => return Ok(status),
+            None if started.elapsed() < timeout => thread::sleep(Duration::from_millis(50)),
+            None => {
+                let _ = stop_process_tree(&mut child);
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("process timed out after {timeout:?}"),
+                ));
+            }
+        }
+    }
+}
+
+fn stop_process_tree(child: &mut Child) -> io::Result<ExitStatus> {
+    let pid = child.id();
+    let tree = if cfg!(windows) {
+        Command::new("taskkill.exe")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .output()
+    } else {
+        Command::new("/bin/kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .output()
+    };
+    match tree {
+        Ok(output) if output.status.success() => child.wait(),
+        _ => {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            let _ = child.kill();
+            child.wait()
+        }
     }
 }
 
