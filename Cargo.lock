@@ -10,6 +10,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aoidos-media"
+version = "0.1.0"
+dependencies = [
+ "aoidos-platform",
+]
+
+[[package]]
 name = "aoidos-platform"
 version = "0.1.0"
 dependencies = [

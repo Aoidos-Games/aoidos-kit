@@ -24,5 +24,6 @@
 | --- | --- | --- | --- | --- |
 | 001 | [Workspace 搭建与 L1 基础 crate 迁入](task/001-workspace-and-l1-migration.md) | `done` | 无 | 纯 Rust Cargo Workspace、`aoidos-platform` 与 `aoidos-foundation` 迁入、`AGENTS.md` 与 `ai-docs/`（随 PR #1 合入） |
 | 002 | [`xtask` 质量入口、Git hooks 与三平台 CI 接入](task/002-ci-and-xtask-tooling.md) | `done` | 001 | `xtask`、`.githooks/hooks.rs` 与三平台 GitHub Actions（PR #1 全部 5 项检查通过并合入） |
-| 003 | [下游消费仓接入与单一权威源收口](task/003-consumer-integration.md) | `ready` | 002、004 | `aoidos-historia` 与 `aoidos-echo` 接入 `aoidos-kit`（`aoidos-platform`、`aoidos-foundation`、`aoidos-xtask`），并清理 `aoidos-historia` 内原有 L1 副本 |
-| 004 | [`aoidos-platform` 扩充与可复用 `aoidos-xtask` 抽离](task/004-reusable-xtask-and-platform-primitives.md) | `in-progress` | 001、002 | `aoidos-platform` 新增 `cache_dir` / 原子写入 / 超时进程树清理与可选 OS FFI feature；抽离跨仓库可复用 `aoidos-xtask` 库并将 `crates/xtask` 收薄 |
+| 003 | [下游消费仓接入与单一权威源收口](task/003-consumer-integration.md) | `in-progress` | 002、004 | `aoidos-historia` 已完成接入与副本清理（PR #57）；待 `aoidos-echo` 落地后接入 |
+| 004 | [`aoidos-platform` 扩充与可复用 `aoidos-xtask` 抽离](task/004-reusable-xtask-and-platform-primitives.md) | `done` | 001、002 | `aoidos-platform` 新增 `cache_dir` / 原子写入 / 超时进程树清理与可选 OS FFI feature；抽离跨仓库可复用 `aoidos-xtask` 库并将 `crates/xtask` 收薄（随 PR #3/#5 合入） |
+| 005 | [`aoidos-media` 纯 C FFI 隔离与安全媒体封装](task/005-aoidos-media-ffi-boundary.md) | `implemented` | 004 | 新增 L2 `aoidos-media`（安全领域类型、`sdk-lock.toml` 解析、16kHz Mono PCM 重采样、`AssRenderer`、`MediaDecoder` 与可选 `native-ffmpeg`/`native-libass` 极薄 `extern "C"` 隔离层，零 `cxx`），通过 `cargo quality` |

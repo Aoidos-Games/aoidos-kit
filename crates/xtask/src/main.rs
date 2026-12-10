@@ -28,6 +28,12 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
             zero_required_dependencies: false,
         },
         LayerSpec {
+            package: "aoidos-media",
+            rank: 2,
+            allowed: &["aoidos-platform"],
+            zero_required_dependencies: false,
+        },
+        LayerSpec {
             package: "aoidos-xtask",
             rank: 2,
             allowed: &["aoidos-platform"],
@@ -46,7 +52,12 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
 };
 
 const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: &["aoidos-platform", "aoidos-foundation", "aoidos-xtask"],
+    lib_packages: &[
+        "aoidos-platform",
+        "aoidos-foundation",
+        "aoidos-media",
+        "aoidos-xtask",
+    ],
     bin_targets: &[],
 };
 

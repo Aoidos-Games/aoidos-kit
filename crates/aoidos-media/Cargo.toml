@@ -1,0 +1,27 @@
+[package]
+name = "aoidos-media"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Aoidos 组织级媒体抽象与 FFmpeg (LGPL) / libass (ISC) 纯 C FFI 安全隔离层（零 cxx）"
+
+[features]
+default = []
+# 链接 aoidos-sdk 预编译的精简 LGPL FFmpeg 动态库（libavformat/libavcodec/libavutil/libswresample）
+native-ffmpeg = []
+# 链接 aoidos-sdk 预编译的 ISC libass 动态库
+native-libass = []
+
+[dependencies]
+aoidos-platform = { path = "../aoidos-platform" }
+
+[lints.rust]
+# 仅允许 src/ffi/ 子模块在启用原生 feature 时标注 #![allow(unsafe_code)]
+unsafe_code = "deny"
+warnings = "deny"
+
+[lints.clippy]
+expect_used = "deny"
+unwrap_used = "deny"

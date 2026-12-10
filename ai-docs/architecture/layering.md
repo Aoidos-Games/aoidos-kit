@@ -6,8 +6,9 @@
 
 | 工作区 crate | 等级 | 职责 | 外部依赖 |
 | --- | --- | --- | --- |
-| `aoidos-platform` | L1 平台基础 | 可移植相对路径、目录包含边界、换行规范化与系统标准目录 | 无（纯标准库） |
+| `aoidos-platform` | L1 平台基础 | 可移植相对路径、目录包含边界、换行规范化、系统标准目录、原子写入、超时进程树与可选 OS 原语 | 无（默认纯标准库；可选原生 feature） |
 | `aoidos-foundation` | L1 空间基础 | 右手米制世界坐标、向量、四元数旋转与基础轴对齐包围盒几何（后续按需扩展 ID、诊断与序列化基础约定） | `glam = "=0.33.12"` |
+| `aoidos-xtask` | L2 工程调度 | 跨仓库可复用的分层检查、Miri、覆盖率、增量验证与 Git hooks 内核 | 仅依赖 `aoidos-platform` |
 
 这两个 crate 最初在 `aoidos-historia` 中以独立元数据、零上层耦合的 L1 crate 形式孵化，现已迁入 `aoidos-kit` 作为组织级共享工作区的首批成员。
 
@@ -26,6 +27,7 @@ flowchart TD
         Physics["aoidos-bevy-physics（暂缓）"]
     end
 
+    Media["候选 L2：aoidos-media · FFmpeg / libass 纯 C FFI 安全封装（零 cxx）"]
     Script["候选 L3：aoidos-script · Luau 沙箱与宿主 API"]
     Sim["候选 L2：aoidos-sim · 确定性时钟 / 调度 / RNG / 命令协议"]
     Platform["L1：aoidos-platform · 路径、目录边界、换行、标准目录"]
@@ -39,16 +41,24 @@ flowchart TD
     Audio -.-> Foundation
     Physics -.-> Foundation
 
+    Media -.-> Platform
     Script --> Sim
     Script --> Platform
     Sim --> Foundation
     Sim --> Platform
 ```
 
+## 原生 FFI 边界约定（`aoidos-sdk` ↔ `aoidos-kit` ↔ 产品仓）
+
+- **`aoidos-sdk` 保持纯原生构建仓**：只放 C/C++/CMake 构建脚本、纯 C++ Sidecar（`aoidos-asr-worker`、`aoidos-llm-worker`，AI 侧零 Rust FFI）与三平台预编译产物（LGPL FFmpeg + ISC `libass` 动态库、C 头文件与可选 CI 预生成 `bindgen` 绑定 `bindings.rs`）。
+- **`aoidos-kit` 收口所有媒体 `unsafe` FFI**：未来新增的 `aoidos-media`（或 `aoidos-media-sys` + `aoidos-media`）承接 FFmpeg 与 `libass` 这两个纯 C 库的 Rust 绑定与安全抽象（`AssRenderer`、解复用/硬解/重采样安全句柄），并通过 `sdk-lock.toml` 强绑定 `aoidos-sdk` 版本号。
+- **不使用 `cxx`**：FFmpeg 与 `libass` 均为纯 C API，采用预生成 `bindgen` 或薄 `extern "C"` + Safe Rust 封装（首周原型阶段亦可在内部隐藏 `ffmpeg-next`），避免无谓的 C++ 桥接层与下游本机 `libclang`/C++ 编译器依赖。
+- **产品仓零裸 FFI**：`aoidos-echo` 等产品仓只消费 `aoidos-kit` 的安全 Rust 抽象，保持纯安全 Rust。
+
 ## 核心架构原则
 
-1. **按“为什么会改”拆，而非按目录拆**：平台抽象、数学/标识基础、确定性模拟、脚本宿主、引擎适配与工程工具的变更原因彼此独立，不因文件相邻而耦合。
+1. **按“为什么会改”拆，而非按目录拆**：平台抽象、数学/标识基础、媒体 FFI 适配、确定性模拟、脚本宿主、引擎适配与工程工具的变更原因彼此独立，不因文件相邻而耦合。
 2. **不提前拆空 crate**：没有真实消费者时不预建空 crate（特别是音频、物理与完整 3D 渲染适配）。
-3. **引擎类型不得泄漏出适配层**：`aoidos-platform`、`aoidos-foundation` 及未来的 `aoidos-sim`、`aoidos-script` 均不得出现 `bevy` / `slint` / `wgpu` / `ffmpeg-next` 类型；跨层只走纯 Rust 公开 API 与纯数据 DTO。
+3. **引擎与原生类型不得泄漏出适配层**：`aoidos-platform`、`aoidos-foundation` 及未来的 `aoidos-sim`、`aoidos-script` 均不得出现 `bevy` / `slint` / `wgpu` / FFmpeg / `libass` 裸类型；跨层只走纯 Rust 公开 API 与纯数据 DTO。
 4. **工具不链接进运行时**：`xtask`、资产烘焙、编辑器与发布工具可以依赖 `aoidos-*` 的公开 API，但产品运行时二进制不得反向链接工程工具。
-5. **单向消费与单一权威源**：产品仓库（`aoidos-historia`、`aoidos-echo` 等）单向依赖 `aoidos-kit`；待本仓库完成 CI 与工具链验证后，下游再切换依赖指向并清理本地副本。
+5. **单向消费与单一权威源**：产品仓库（`aoidos-historia`、`aoidos-echo` 等）单向依赖 `aoidos-kit`；`aoidos-kit` 维持 Apache-2.0 协议边界，严禁回流 GPLv3 专属代码。

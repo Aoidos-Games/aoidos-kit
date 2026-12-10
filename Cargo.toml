@@ -2,6 +2,7 @@
 members = [
     "crates/aoidos-platform",
     "crates/aoidos-foundation",
+    "crates/aoidos-media",
     "crates/aoidos-xtask",
     "crates/xtask",
 ]
