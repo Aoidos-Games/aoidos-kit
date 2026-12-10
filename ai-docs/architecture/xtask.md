@@ -8,9 +8,9 @@
 | --- | --- | --- |
 | `paths` | `Project`（自动发现工作区根与 `.toolchain/` 缓存，可选严格要求本地工具链环境变量）、`normalize_path` | 统一子进程工作目录与缓存隔离 |
 | `command` | `Failure`、`run`、`output`、`timed`（复用 `aoidos-platform` 超时整树清理） | 透传退出码、捕获诊断与超时防挂死 |
-| `metadata` | `WorkspaceMetadata`、`WorkspacePackage`、`DeclaredDependency`、`parse_workspace_metadata` | 统一 `cargo metadata` 解析 |
+| `metadata` | `WorkspaceMetadata`（`load_no_deps` / `load_no_deps_locked` / `load_no_deps_with`）、`WorkspacePackage`（含 `targets`）、`DeclaredDependency`、`parse_workspace_metadata` | 统一 `cargo metadata` 解析与 target 反查 |
 | `layering` | `LayerSpec`、`LayeringPolicy`、`check`、`validate_metadata` | 数据驱动的 workspace 分层、默认零依赖红线与禁止外部依赖前缀校验 |
-| `tools` | `NIGHTLY`、`CARGO_DENY`、`LLVM_COV`、`CargoTool`、`InstallLock`、`Staging` | 跨进程互斥锁与原子暂存安装锁定外部工具 |
-| `diagnostics` | `MiriSpec`、`miri`、`dependency_audit`、`coverage`、`format_coverage_summary` | Miri、`cargo-deny` 审计与 85% 行覆盖率基线报告 |
+| `tools` | `NIGHTLY`、`CARGO_DENY`、`LLVM_COV`、`CargoTool`、`InstallLock`、`Staging`；可选 `download` feature 提供 `sha256_bytes`、`sha256_file`、`verify_sha256`、`download_and_verify` | 跨进程互斥锁、原子暂存安装锁定外部工具与受控 SHA-256 下载 |
+| `diagnostics` | `MiriSpec`、`miri`、`sanitize`（AddressSanitizer）、`dependency_audit`、`coverage`、`format_coverage_summary` | Miri、ASan、`cargo-deny` 审计与 85% 行覆盖率基线报告 |
 | `test_scope` | `ChangePlan`、`plan_for_paths`、`collect_changed_paths`、`print_plan`、`verify_changed` | 变更路径分类与 Cargo 反向依赖闭包增量验证 |
-| `hooks` | `install`、`check_build` | 编译并原子安装 `.githooks/hooks.rs` 本机 Rust Git hooks |
+| `hooks` | `install`、`check_build`（支持 `locked` 模式） | 编译并原子安装 `.githooks/hooks.rs` 本机 Rust Git hooks |

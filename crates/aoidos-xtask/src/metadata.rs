@@ -16,7 +16,7 @@ pub struct WorkspaceMetadata {
     pub packages: Vec<WorkspacePackage>,
 }
 
-/// 单个 workspace 成员包的路径与直接依赖声明。
+/// 单个 workspace 成员包的路径、目标源文件与直接依赖声明。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspacePackage {
     /// Cargo 包唯一 ID。
@@ -27,6 +27,8 @@ pub struct WorkspacePackage {
     pub manifest_path: PathBuf,
     /// 包所在目录。
     pub directory: PathBuf,
+    /// 该包所有 Cargo target（`lib`、`bin`、`test` 等）的 `src_path`。
+    pub targets: Vec<PathBuf>,
     /// 直接依赖声明列表。
     pub dependencies: Vec<DeclaredDependency>,
 }
@@ -55,7 +57,24 @@ impl WorkspaceMetadata {
     /// `cargo metadata` 执行失败或 JSON 结构不合法时返回错误。
     pub fn load_no_deps(project: &Project) -> Result<Self> {
         let mut cargo = project.cargo();
-        let raw = load_raw_with(&mut cargo, "--no-deps")?;
+        Self::load_no_deps_with(&mut cargo, false)
+    }
+
+    /// 执行 `cargo metadata --locked --no-deps --format-version 1` 并解析 workspace 成员。
+    ///
+    /// # Errors
+    /// `Cargo.lock` 过期、命令执行失败或 JSON 结构不合法时返回错误。
+    pub fn load_no_deps_locked(project: &Project) -> Result<Self> {
+        let mut cargo = project.cargo();
+        Self::load_no_deps_with(&mut cargo, true)
+    }
+
+    /// 使用调用方指定的 Cargo 命令加载并解析 `--no-deps` 元数据。
+    ///
+    /// # Errors
+    /// `cargo metadata` 执行失败或 JSON 结构不合法时返回错误。
+    pub fn load_no_deps_with(cargo: &mut Command, locked: bool) -> Result<Self> {
+        let raw = load_raw_with(cargo, "--no-deps", locked)?;
         parse_workspace_metadata(&raw).map_err(Into::into)
     }
 
@@ -94,11 +113,24 @@ impl WorkspaceMetadata {
 /// `cargo metadata` 执行失败或 JSON 解析失败时返回错误。
 pub fn load_raw(project: &Project, scope: &str) -> Result<Value> {
     let mut cargo = project.cargo();
-    load_raw_with(&mut cargo, scope)
+    load_raw_with(&mut cargo, scope, false)
 }
 
-fn load_raw_with(cargo: &mut Command, scope: &str) -> Result<Value> {
-    let output = command::output(cargo.args(["metadata", scope, "--format-version", "1"]))?;
+/// 以 `--locked` 执行指定 scope 的 `cargo metadata` 并返回原始 JSON。
+///
+/// # Errors
+/// `Cargo.lock` 过期、命令执行失败或 JSON 解析失败时返回错误。
+pub fn load_raw_locked(project: &Project, scope: &str) -> Result<Value> {
+    let mut cargo = project.cargo();
+    load_raw_with(&mut cargo, scope, true)
+}
+
+fn load_raw_with(cargo: &mut Command, scope: &str, locked: bool) -> Result<Value> {
+    cargo.arg("metadata");
+    if locked {
+        cargo.arg("--locked");
+    }
+    let output = command::output(cargo.args([scope, "--format-version", "1"]))?;
     serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("无法读取 Cargo 元数据：{error}").into())
 }
@@ -130,6 +162,7 @@ pub fn parse_workspace_metadata(
             .parent()
             .ok_or_else(|| format!("{name} 的 manifest 缺少父目录：{manifest}"))?
             .to_path_buf();
+        let targets = parse_targets(package)?;
         let dependencies = parse_dependencies(package)?;
 
         packages.push(WorkspacePackage {
@@ -137,6 +170,7 @@ pub fn parse_workspace_metadata(
             name: name.to_owned(),
             manifest_path: PathBuf::from(manifest),
             directory,
+            targets,
             dependencies,
         });
     }
@@ -146,6 +180,19 @@ pub fn parse_workspace_metadata(
     }
 
     Ok(WorkspaceMetadata { packages })
+}
+
+fn parse_targets(package: &Value) -> std::result::Result<Vec<PathBuf>, String> {
+    let Some(raw_targets) = package.get("targets") else {
+        return Ok(Vec::new());
+    };
+    let targets = raw_targets
+        .as_array()
+        .ok_or_else(|| "metadata 字段 targets 不是数组".to_owned())?;
+    targets
+        .iter()
+        .map(|target| required_string(target, "src_path").map(PathBuf::from))
+        .collect()
 }
 
 fn parse_dependencies(package: &Value) -> std::result::Result<Vec<DeclaredDependency>, String> {

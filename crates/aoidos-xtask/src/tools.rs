@@ -158,3 +158,114 @@ impl Drop for Staging {
         let _ = fs::remove_dir_all(&self.path);
     }
 }
+
+/// 计算字节切片的 SHA-256 小写十六进制摘要（需开启 `download` feature）。
+#[cfg(feature = "download")]
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// 流式计算文件的 SHA-256 小写十六进制摘要（需开启 `download` feature）。
+///
+/// # Errors
+/// 文件无法打开或读取失败时返回 I/O 错误。
+#[cfg(feature = "download")]
+pub fn sha256_file(path: &Path) -> io::Result<String> {
+    use std::io::Read as _;
+
+    use sha2::{Digest as _, Sha256};
+
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 16 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+/// 校验文件的 SHA-256 摘要是否与 `expected_hex`（忽略大小写）一致（需开启 `download` feature）。
+///
+/// # Errors
+/// 文件读取失败或摘要不匹配时返回可读错误说明。
+#[cfg(feature = "download")]
+pub fn verify_sha256(path: &Path, expected_hex: &str) -> Result {
+    let actual = sha256_file(path)?;
+    if !actual.eq_ignore_ascii_case(expected_hex.trim()) {
+        return Err(format!(
+            "SHA-256 校验失败（{}）：期望 {}，实际 {actual}",
+            path.display(),
+            expected_hex.trim()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// 在给定超时内通过 `curl` 下载文件至同目录临时路径，校验 SHA-256 后原子落位至 `destination`。
+///
+/// 若目标文件已存在且校验通过，则直接复用不重复下载。
+///
+/// # Errors
+/// 下载超时、失败、SHA-256 不匹配或重命名失败时返回错误，且不污染已有目标文件。
+#[cfg(feature = "download")]
+pub fn download_and_verify(
+    project: &Project,
+    url: &str,
+    destination: &Path,
+    expected_sha256: &str,
+    timeout: Duration,
+) -> Result {
+    if destination.is_file() && verify_sha256(destination, expected_sha256).is_ok() {
+        return Ok(());
+    }
+    let parent = destination.parent().ok_or("下载目标路径缺少父目录")?;
+    fs::create_dir_all(parent)?;
+    let staging = Staging::create(parent, "download")?;
+    let file_name = destination.file_name().ok_or("下载目标路径缺少文件名")?;
+    let pending = staging.path().join(file_name);
+
+    let mut cmd = project.command("curl");
+    cmd.args(["-fsSL", "--retry", "3", "--output"])
+        .arg(&pending)
+        .arg(url);
+    command::timed(&mut cmd, timeout)?;
+    verify_sha256(&pending, expected_sha256)?;
+    fs::rename(&pending, destination)?;
+    Ok(())
+}
+
+#[cfg(all(test, feature = "download"))]
+mod tests {
+    use super::sha256_bytes;
+
+    #[test]
+    fn computes_standard_sha256_hex_digest() {
+        assert_eq!(
+            sha256_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_bytes(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}
