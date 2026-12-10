@@ -20,10 +20,7 @@ fn main() {
     }
 
     if enable_ffmpeg {
-        println!("cargo:rustc-link-lib=dylib=avformat");
-        println!("cargo:rustc-link-lib=dylib=avcodec");
-        println!("cargo:rustc-link-lib=dylib=avutil");
-        println!("cargo:rustc-link-lib=dylib=swresample");
+        println!("cargo:rustc-link-lib=dylib=aoidos_ffmpeg_bridge");
     }
 
     if enable_libass {

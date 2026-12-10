@@ -42,7 +42,7 @@ pub struct FfmpegDecoder {
     policy: HwAccelPolicy,
     info: MediaInfo,
     #[cfg(feature = "native-ffmpeg")]
-    ctx: crate::ffi::ffmpeg::AvFormatContextHandle,
+    ctx: crate::ffi::ffmpeg::NativeFfmpegDecoder,
 }
 
 impl std::fmt::Debug for FfmpegDecoder {
@@ -62,12 +62,11 @@ impl FfmpegDecoder {
     pub fn open(path: &Path, role: DemuxRole, policy: HwAccelPolicy) -> Result<Self, MediaError> {
         #[cfg(feature = "native-ffmpeg")]
         {
-            crate::ffi::ffmpeg::verify_lgpl_runtime()?;
-            let ctx = crate::ffi::ffmpeg::AvFormatContextHandle::open(path)?;
+            let (ctx, info) = crate::ffi::ffmpeg::NativeFfmpegDecoder::open(path, role)?;
             Ok(Self {
                 role,
                 policy,
-                info: MediaInfo::default(),
+                info,
                 ctx,
             })
         }
@@ -100,15 +99,29 @@ impl MediaDecoder for FfmpegDecoder {
         if self.role == DemuxRole::AiPrefetch {
             return Ok(None);
         }
-        Err(MediaError::DecodeFailed(
-            "FFmpeg 帧解码循环待接入 aoidos-sdk-media 动态库实机联调".into(),
-        ))
+        #[cfg(feature = "native-ffmpeg")]
+        {
+            self.ctx.next_video_frame()
+        }
+        #[cfg(not(feature = "native-ffmpeg"))]
+        {
+            Err(MediaError::LibraryNotFound(
+                "未启用 aoidos-media/native-ffmpeg feature".into(),
+            ))
+        }
     }
 
     fn next_audio_chunk(&mut self) -> Result<Option<AudioPcmChunk>, MediaError> {
-        Err(MediaError::DecodeFailed(
-            "FFmpeg 音频解码循环待接入 aoidos-sdk-media 动态库实机联调".into(),
-        ))
+        #[cfg(feature = "native-ffmpeg")]
+        {
+            self.ctx.next_audio_chunk()
+        }
+        #[cfg(not(feature = "native-ffmpeg"))]
+        {
+            Err(MediaError::LibraryNotFound(
+                "未启用 aoidos-media/native-ffmpeg feature".into(),
+            ))
+        }
     }
 
     fn seek(&mut self, target: Pts) -> Result<(), MediaError> {
