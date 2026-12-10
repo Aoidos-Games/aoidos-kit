@@ -1,0 +1,20 @@
+[package]
+name = "xtask"
+description = "Workspace quality, layering, Miri, dependency audit, and Git hooks runner for aoidos-kit"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+default-run = "xtask"
+
+[[bin]]
+name = "kit-git-hook"
+path = "../../.githooks/hooks.rs"
+
+[dependencies]
+aoidos-platform = { path = "../aoidos-platform" }
+serde_json = "=1.0.157"
+
+[lints]
+workspace = true

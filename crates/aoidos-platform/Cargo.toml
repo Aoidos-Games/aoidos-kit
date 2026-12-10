@@ -1,0 +1,14 @@
+[package]
+name = "aoidos-platform"
+description = "Cross-platform paths, containment, text normalization, and standard directories for Aoidos applications"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+path = "src/platform.rs"
+
+[lints]
+workspace = true
