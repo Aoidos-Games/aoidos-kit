@@ -1,6 +1,6 @@
 # 002 — `xtask` 质量入口、Git hooks 与三平台 CI 接入
 
-- 状态：`in-progress`
+- 状态：`done`
 - 依赖：[001 — Workspace 搭建与 L1 基础 crate 迁入](001-workspace-and-l1-migration.md)
 
 ## 目标与范围

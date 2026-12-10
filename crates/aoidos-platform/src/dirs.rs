@@ -21,6 +21,15 @@ pub fn data_dir(app_name: &str) -> Option<PathBuf> {
     })
 }
 
+/// 返回当前系统的应用缓存目录（如 `<cache_base>/<app_name>`）。
+///
+/// 环境变量缺失、非绝对路径或当前系统不受支持时返回 `None`。
+pub fn cache_dir(app_name: &str) -> Option<PathBuf> {
+    cache_dir_for(env::consts::OS, app_name, |name| {
+        env::var_os(name).map(PathBuf::from)
+    })
+}
+
 /// 按指定操作系统与环境变量查询函数解析应用配置目录。
 ///
 /// - Windows：`%APPDATA%\<app_name>`
@@ -65,6 +74,34 @@ pub fn data_dir_for(
         _ => return None,
     };
     Some(base.join(app_name))
+}
+
+/// 按指定操作系统与环境变量查询函数解析应用缓存目录。
+///
+/// - Windows：`%LOCALAPPDATA%\<app_name>\Cache`
+/// - macOS：`$HOME/Library/Caches/<app_name>`
+/// - Linux：`$XDG_CACHE_HOME/<app_name>` 或 `$HOME/.cache/<app_name>`
+pub fn cache_dir_for(
+    os: &str,
+    app_name: &str,
+    lookup: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let absolute = |name| lookup(name).filter(|path| path.is_absolute());
+    match os {
+        "windows" => Some(absolute("LOCALAPPDATA")?.join(app_name).join("Cache")),
+        "macos" => Some(
+            absolute("HOME")?
+                .join("Library")
+                .join("Caches")
+                .join(app_name),
+        ),
+        "linux" => {
+            let base = absolute("XDG_CACHE_HOME")
+                .or_else(|| absolute("HOME").map(|home| home.join(".cache")))?;
+            Some(base.join(app_name))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -153,5 +190,41 @@ mod tests {
             }),
             Some(home.join(".local").join("share").join("aoidos-historia"))
         );
+        assert_eq!(
+            cache_dir_for("linux", "aoidos-echo", |key| match key {
+                "XDG_CACHE_HOME" => Some(relative.clone()),
+                "HOME" => Some(home.clone()),
+                _ => None,
+            }),
+            Some(home.join(".cache").join("aoidos-echo"))
+        );
+    }
+
+    #[test]
+    fn resolves_cache_directory_for_all_platforms() {
+        let home = absolute_fixture("aoidos-home");
+        let local_appdata = absolute_fixture("aoidos-local");
+        let xdg_cache = absolute_fixture("aoidos-xdg-cache");
+
+        let lookup = |key: &str| match key {
+            "HOME" => Some(home.clone()),
+            "LOCALAPPDATA" => Some(local_appdata.clone()),
+            "XDG_CACHE_HOME" => Some(xdg_cache.clone()),
+            _ => None,
+        };
+
+        assert_eq!(
+            cache_dir_for("windows", "aoidos-echo", lookup),
+            Some(local_appdata.join("aoidos-echo").join("Cache"))
+        );
+        assert_eq!(
+            cache_dir_for("macos", "aoidos-echo", lookup),
+            Some(home.join("Library").join("Caches").join("aoidos-echo"))
+        );
+        assert_eq!(
+            cache_dir_for("linux", "aoidos-echo", lookup),
+            Some(xdg_cache.join("aoidos-echo"))
+        );
+        assert_eq!(cache_dir_for("freebsd", "aoidos-echo", lookup), None);
     }
 }

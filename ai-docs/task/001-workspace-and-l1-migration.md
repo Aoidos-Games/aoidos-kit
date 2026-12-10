@@ -1,6 +1,6 @@
 # 001 — Workspace 搭建与 L1 基础 crate 迁入
 
-- 状态：`in-progress`
+- 状态：`done`
 - 依赖：无
 
 ## 目标与范围

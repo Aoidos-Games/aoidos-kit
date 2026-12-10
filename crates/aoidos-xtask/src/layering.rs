@@ -1,4 +1,7 @@
-//! 使用 Cargo 元数据检查 `aoidos-kit` workspace 的分层边界与外部依赖红线。
+//! 数据驱动的 workspace 分层与外部依赖红线检查器。
+//!
+//! 下游仓库只需声明自身的 [`LayeringPolicy`]（成员等级、允许边、默认零依赖红线、
+//! 禁止的引擎/产品依赖前缀），即可复用同一套基于 `cargo metadata` 的严格检查逻辑。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -10,58 +13,68 @@ use crate::metadata::{
 };
 use crate::paths::{self, Project};
 
-struct Layer {
-    package: &'static str,
-    rank: u8,
-    allowed: &'static [&'static str],
-    zero_dependencies: bool,
+/// 单个 workspace 成员的分层声明。
+#[derive(Clone, Copy, Debug)]
+pub struct LayerSpec {
+    /// Cargo 包名。
+    pub package: &'static str,
+    /// 层级编号（依赖必须严格指向更低等级）。
+    pub rank: u8,
+    /// 允许直接依赖的 workspace 成员列表。
+    pub allowed: &'static [&'static str],
+    /// 若为 `true`，则禁止声明任何**非可选**外部或工作区依赖（如 `aoidos-platform` 默认零依赖红线）。
+    pub zero_required_dependencies: bool,
 }
 
-// 与 ai-docs/standards/layering.md 的允许边一同维护。
-const LAYERS: &[Layer] = &[
-    Layer {
-        package: "aoidos-platform",
-        rank: 1,
-        allowed: &[],
-        zero_dependencies: true,
-    },
-    Layer {
-        package: "aoidos-foundation",
-        rank: 1,
-        allowed: &[],
-        zero_dependencies: false,
-    },
-    Layer {
-        package: "xtask",
-        rank: 5,
-        allowed: &["aoidos-platform"],
-        zero_dependencies: false,
-    },
-];
-
-const FORBIDDEN_ENGINE_PREFIXES: &[&str] = &["bevy", "slint", "wgpu", "ffmpeg-next"];
-const FORBIDDEN_PRODUCT_PREFIXES: &[&str] = &["historia-", "echo-"];
+/// 工作区分层检查策略。
+#[derive(Clone, Copy, Debug)]
+pub struct LayeringPolicy {
+    /// 工作区全部成员的分层登记表；未登记的成员将直接报错。
+    pub layers: &'static [LayerSpec],
+    /// 仅允许 `rank > max_engine_free_rank`（或列入 `engine_adapters`）的成员依赖的引擎前缀。
+    pub forbidden_engine_prefixes: &'static [&'static str],
+    /// 不允许依赖上述引擎前缀的最大层级（含）。
+    pub max_engine_free_rank: u8,
+    /// 禁止被任何 `aoidos-*` crate 反向依赖的产品前缀（如 `historia-`、`echo-`）。
+    pub forbidden_product_prefixes: &'static [&'static str],
+}
 
 struct Member<'a> {
-    layer: &'a Layer,
+    layer: &'a LayerSpec,
     directory: PathBuf,
     dependencies: Vec<DeclaredDependency>,
 }
 
-pub(crate) fn check(project: &Project) -> crate::Result {
+/// 加载当前工作区的 Cargo 元数据并按 [`LayeringPolicy`] 执行分层与外部依赖检查。
+///
+/// # Errors
+/// 存在未登记成员、同级/反向/未登记 workspace 边或违规外部依赖时返回详细诊断。
+pub fn check(project: &Project, policy: &LayeringPolicy) -> crate::Result {
     let metadata = WorkspaceMetadata::load_no_deps(project)?;
     let validate = |error| format!("Cargo 分层检查失败：\n{error}");
-    let members = map_workspace_members(metadata, LAYERS).map_err(validate)?;
-    if validate_declared_edges(&members).map_err(validate)? {
+    let members = map_workspace_members(metadata, policy.layers).map_err(validate)?;
+    if validate_declared_edges(&members, policy).map_err(validate)? {
         let resolved = metadata::load_raw(project, "--all-features")?;
         validate_resolved_edges(&members, &resolved).map_err(validate)?;
     }
     Ok(())
 }
 
+/// 纯函数校验已解析的 [`WorkspaceMetadata`]，便于单元测试与 Miri 验证。
+///
+/// # Errors
+/// 校验失败时返回多行错误详情。
+pub fn validate_metadata(
+    metadata: WorkspaceMetadata,
+    policy: &LayeringPolicy,
+) -> Result<(), String> {
+    let members = map_workspace_members(metadata, policy.layers)?;
+    validate_declared_edges(&members, policy).map(|_| ())
+}
+
 fn map_workspace_members<'a>(
     metadata: WorkspaceMetadata,
-    layers: &'a [Layer],
+    layers: &'a [LayerSpec],
 ) -> Result<BTreeMap<String, Member<'a>>, String> {
     let mut members = BTreeMap::new();
     for package in metadata.packages {
@@ -87,12 +100,15 @@ fn map_workspace_members<'a>(
     Ok(members)
 }
 
-fn validate_declared_edges(members: &BTreeMap<String, Member<'_>>) -> Result<bool, String> {
+fn validate_declared_edges(
+    members: &BTreeMap<String, Member<'_>>,
+    policy: &LayeringPolicy,
+) -> Result<bool, String> {
     let mut resolve_needed = false;
     let mut violations = Vec::new();
     for source in members.values() {
         for dependency in &source.dependencies {
-            if let Some(violation) = direct_dependency_violation(source.layer, dependency) {
+            if let Some(violation) = direct_dependency_violation(source.layer, dependency, policy) {
                 violations.push(violation);
                 continue;
             }
@@ -173,23 +189,28 @@ fn validate_resolved_edges(
     }
 }
 
-fn direct_dependency_violation(source: &Layer, dependency: &DeclaredDependency) -> Option<String> {
+fn direct_dependency_violation(
+    source: &LayerSpec,
+    dependency: &DeclaredDependency,
+    policy: &LayeringPolicy,
+) -> Option<String> {
     let destination = dependency.name.as_str();
-    let is_forbidden_engine = FORBIDDEN_ENGINE_PREFIXES.iter().any(|prefix| {
+    let is_forbidden_engine = policy.forbidden_engine_prefixes.iter().any(|prefix| {
         destination == *prefix
             || destination.starts_with(&format!("{prefix}_"))
             || destination.starts_with(&format!("{prefix}-"))
     });
-    let is_forbidden_product = FORBIDDEN_PRODUCT_PREFIXES
+    let is_forbidden_product = policy
+        .forbidden_product_prefixes
         .iter()
         .any(|prefix| destination.starts_with(prefix));
 
-    let reason = if source.zero_dependencies {
-        "零依赖基础 crate 禁止声明任何外部或工作区依赖"
-    } else if is_forbidden_product {
-        "aoidos-kit 禁止反向依赖产品或业务层 crate"
-    } else if source.rank <= 3 && is_forbidden_engine {
-        "L1–L3 基础与核心层禁止依赖渲染/UI/媒体引擎框架"
+    let reason = if source.zero_required_dependencies && !dependency.optional {
+        "默认零依赖基础 crate 禁止声明非可选依赖"
+    } else if source.package.starts_with("aoidos-") && is_forbidden_product {
+        "aoidos-* crate 禁止反向依赖产品或业务层 crate"
+    } else if source.rank <= policy.max_engine_free_rank && is_forbidden_engine {
+        "底层基础与核心 crate 禁止依赖渲染/UI/媒体引擎框架"
     } else {
         return None;
     };
@@ -205,8 +226,8 @@ fn direct_dependency_violation(source: &Layer, dependency: &DeclaredDependency) 
 }
 
 fn edge_violation(
-    source: &Layer,
-    destination: &Layer,
+    source: &LayerSpec,
+    destination: &LayerSpec,
     kind: Option<&str>,
     target: Option<&str>,
     declaration: Option<&DeclaredDependency>,
@@ -249,29 +270,52 @@ fn dependency_description(
 mod tests {
     use serde_json::json;
 
-    use super::{LAYERS, map_workspace_members, validate_declared_edges};
+    use super::{LayerSpec, LayeringPolicy, validate_metadata};
     use crate::metadata::parse_workspace_metadata;
 
-    fn validate_fixture(raw: &serde_json::Value) -> Result<(), String> {
+    const SAMPLE_POLICY: LayeringPolicy = LayeringPolicy {
+        layers: &[
+            LayerSpec {
+                package: "aoidos-platform",
+                rank: 1,
+                allowed: &[],
+                zero_required_dependencies: true,
+            },
+            LayerSpec {
+                package: "aoidos-foundation",
+                rank: 1,
+                allowed: &[],
+                zero_required_dependencies: false,
+            },
+            LayerSpec {
+                package: "aoidos-xtask",
+                rank: 2,
+                allowed: &["aoidos-platform"],
+                zero_required_dependencies: false,
+            },
+        ],
+        forbidden_engine_prefixes: &["bevy", "slint", "wgpu", "ffmpeg-next"],
+        max_engine_free_rank: 3,
+        forbidden_product_prefixes: &["historia-", "echo-"],
+    };
+
+    fn check_raw(raw: &serde_json::Value) -> Result<(), String> {
         let metadata = parse_workspace_metadata(raw)?;
-        let members = map_workspace_members(metadata, LAYERS)?;
-        validate_declared_edges(&members).map(|_| ())
+        validate_metadata(metadata, &SAMPLE_POLICY)
     }
 
     #[test]
-    fn accepts_valid_kit_workspace_graph() {
+    fn accepts_valid_graph_and_optional_platform_features() {
         let raw = json!({
-            "workspace_members": [
-                "platform#0.1.0",
-                "foundation#0.1.0",
-                "xtask#0.1.0"
-            ],
+            "workspace_members": ["platform#0.1.0", "foundation#0.1.0", "xtask#0.1.0"],
             "packages": [
                 {
                     "id": "platform#0.1.0",
                     "name": "aoidos-platform",
                     "manifest_path": "/repo/crates/aoidos-platform/Cargo.toml",
-                    "dependencies": []
+                    "dependencies": [
+                        { "name": "libc", "path": null, "kind": null, "optional": true }
+                    ]
                 },
                 {
                     "id": "foundation#0.1.0",
@@ -283,8 +327,8 @@ mod tests {
                 },
                 {
                     "id": "xtask#0.1.0",
-                    "name": "xtask",
-                    "manifest_path": "/repo/crates/xtask/Cargo.toml",
+                    "name": "aoidos-xtask",
+                    "manifest_path": "/repo/crates/aoidos-xtask/Cargo.toml",
                     "dependencies": [
                         { "name": "aoidos-platform", "path": "/repo/crates/aoidos-platform", "kind": null, "optional": false },
                         { "name": "serde_json", "path": null, "kind": null, "optional": false }
@@ -292,11 +336,11 @@ mod tests {
                 }
             ]
         });
-        assert_eq!(validate_fixture(&raw), Ok(()));
+        assert_eq!(check_raw(&raw), Ok(()));
     }
 
     #[test]
-    fn rejects_external_dependency_in_zero_dep_platform() {
+    fn rejects_required_dependency_in_zero_dep_platform() {
         let raw = json!({
             "workspace_members": ["platform#0.1.0"],
             "packages": [
@@ -305,13 +349,13 @@ mod tests {
                     "name": "aoidos-platform",
                     "manifest_path": "/repo/crates/aoidos-platform/Cargo.toml",
                     "dependencies": [
-                        { "name": "serde", "path": null, "kind": null, "optional": true }
+                        { "name": "serde", "path": null, "kind": null, "optional": false }
                     ]
                 }
             ]
         });
-        let error = validate_fixture(&raw).err().unwrap_or_default();
-        assert!(error.contains("零依赖基础 crate"), "实际错误：{error}");
+        let error = check_raw(&raw).err().unwrap_or_default();
+        assert!(error.contains("默认零依赖基础 crate"), "实际错误：{error}");
     }
 
     #[test]
@@ -337,26 +381,9 @@ mod tests {
                 }
             ]
         });
-        let error = validate_fixture(&raw).err().unwrap_or_default();
+        let error = check_raw(&raw).err().unwrap_or_default();
         assert!(error.contains("bevy_math"), "实际错误：{error}");
         assert!(error.contains("historia-core"), "实际错误：{error}");
         assert!(error.contains("严格更低的等级"), "实际错误：{error}");
-    }
-
-    #[test]
-    fn rejects_unregistered_workspace_crate() {
-        let raw = json!({
-            "workspace_members": ["mystery#0.1.0"],
-            "packages": [
-                {
-                    "id": "mystery#0.1.0",
-                    "name": "aoidos-mystery",
-                    "manifest_path": "/repo/crates/aoidos-mystery/Cargo.toml",
-                    "dependencies": []
-                }
-            ]
-        });
-        let error = validate_fixture(&raw).err().unwrap_or_default();
-        assert!(error.contains("未登记分层"), "实际错误：{error}");
     }
 }

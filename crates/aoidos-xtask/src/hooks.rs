@@ -1,4 +1,4 @@
-//! 为当前 Git 仓库编译并安装本机 Rust hooks。
+//! 编译并原子安装仓库本机 Rust Git hooks（`pre-commit`、`pre-push`）。
 
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
@@ -9,9 +9,12 @@ use serde_json::Value;
 use crate::{Result, command, paths::Project, tools};
 
 const DIRECTORY: &str = ".githooks";
-const BINARY: &str = "kit-git-hook";
 
-pub(crate) fn install(project: &Project) -> Result {
+/// 编译指定 `xtask` 二进制目标并原子安装至 `.githooks/`，随后配置本地 `core.hooksPath`。
+///
+/// # Errors
+/// 已配置非 `.githooks` 的自定义 `core.hooksPath`、编译失败或文件安装失败时返回错误。
+pub fn install(project: &Project, xtask_package: &str, hook_binary: &str) -> Result {
     let _lock = tools::install_lock(project, "git-hooks")?;
     let directory = project.root().join(DIRECTORY);
     let current = project
@@ -35,7 +38,7 @@ pub(crate) fn install(project: &Project) -> Result {
         }
     }
 
-    let executable = build_hook(project)?;
+    let executable = build_hook(project, xtask_package, hook_binary)?;
     let staging = tools::Staging::create(&directory, "hook")?;
     for hook in ["pre-commit", "pre-push"] {
         let name = format!("{hook}{EXE_SUFFIX}");
@@ -53,23 +56,26 @@ pub(crate) fn install(project: &Project) -> Result {
 }
 
 /// 仅编译 Git hook 可执行文件，供 `cargo quality` 与 CI 复核构建边界。
-pub(crate) fn check_build(project: &Project) -> Result {
-    build_hook(project).map(|_| ())
+///
+/// # Errors
+/// 编译失败或 Cargo 未产出可执行文件路径时返回错误。
+pub fn check_build(project: &Project, xtask_package: &str, hook_binary: &str) -> Result {
+    build_hook(project, xtask_package, hook_binary).map(|_| ())
 }
 
-fn build_hook(project: &Project) -> Result<PathBuf> {
+fn build_hook(project: &Project, xtask_package: &str, hook_binary: &str) -> Result<PathBuf> {
     let output = command::output(project.cargo().args([
         "build",
         "--package",
-        "xtask",
+        xtask_package,
         "--bin",
-        BINARY,
+        hook_binary,
         "--message-format=json-render-diagnostics",
     ]))?;
     for line in std::str::from_utf8(&output.stdout)?.lines() {
         let message: Value = serde_json::from_str(line)?;
         if message["reason"] == "compiler-artifact"
-            && message["target"]["name"] == BINARY
+            && message["target"]["name"] == hook_binary
             && let Some(path) = message["executable"].as_str()
         {
             return Ok(PathBuf::from(path));

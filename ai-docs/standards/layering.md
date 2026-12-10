@@ -6,12 +6,13 @@
 
 | 等级 | 成员 | 允许直接依赖的 workspace 成员 | 外部能力边界 |
 | --- | --- | --- | --- |
-| L1 平台基础 | `aoidos-platform` | 无 | 纯标准库，永久零外部依赖，禁止引入任何第三方 crate。 |
+| L1 平台基础 | `aoidos-platform` | 无 | 默认纯标准库、零非可选外部依赖；可选 feature（`file-publication`、`crash-reporting`、`sdk-discovery`）按目标引入最小 OS 绑定。 |
 | L1 空间基础 | `aoidos-foundation` | 无 | 仅依赖锁定版本的 `glam`（`=0.33.12`），提供世界空间数学（后续按需扩展无引擎基础约定）。 |
+| L2 工程调度库 | `aoidos-xtask` | `aoidos-platform` | `serde_json` 元数据/报告解析，面向全部 Aoidos 仓库提供可复用的分层检查、Miri、覆盖率、依赖审计、增量验证与 Git hooks 内核。 |
 | L2 模拟核心（候选） | `aoidos-sim` | `aoidos-platform`、`aoidos-foundation` | 纯 Rust 确定性时钟、调度、RNG 与命令协议，可选 `serde`，禁止引入引擎或 UI 依赖。 |
 | L3 脚本宿主（候选） | `aoidos-script` | `aoidos-platform`、`aoidos-foundation`、`aoidos-sim` | Luau 沙箱与宿主 API，禁止引入引擎或桌面 UI 依赖。 |
 | L4 引擎适配（候选，按需） | `aoidos-bevy-*` | L1–L3 对应基础/模拟/脚本 crate | 唯一允许依赖 `bevy` / `bevy_*` 的层级；各适配 crate 仅启用自身所需的最小 Bevy feature，不提前拆空 crate。 |
-| L5 工程工具 | `xtask` | `aoidos-platform` | 质量检查、分层检查、Miri、依赖审计与 Git hooks 调度，运行时 crate 禁止反向依赖 `xtask`。 |
+| L5 工程入口 | `xtask` | `aoidos-xtask` | `aoidos-kit` 自身薄调度二进制与 `kit-git-hook`，运行时 crate 禁止反向依赖 `xtask`。 |
 
 ## 绝对禁止的依赖方向
 

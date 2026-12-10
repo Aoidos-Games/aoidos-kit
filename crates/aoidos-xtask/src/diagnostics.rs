@@ -1,4 +1,4 @@
-//! 运行 Miri、依赖审计与 85% 行覆盖率基线统计。
+//! 运行 Miri、依赖审计（`cargo-deny`）与行覆盖率基线统计（`cargo-llvm-cov`）。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -8,25 +8,41 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::metadata::WorkspaceMetadata;
-use crate::paths::{MIRI_PACKAGES, Project};
-use crate::tools::{NIGHTLY, Tool, install_lock};
+use crate::paths::Project;
+use crate::tools::{CARGO_DENY, LLVM_COV, NIGHTLY, install_lock};
 use crate::{Result, command};
 
-const LINE_BASELINE: f64 = 85.0;
 const TEST_SOURCES: &str = r"(^|[/\\])(tests[/\\]|tests?\.rs$)";
 
-pub(crate) fn dependency_audit(project: &Project) -> Result {
-    let tool = Tool::CargoDeny.install(project)?;
+/// Miri 检查目标配置。
+#[derive(Clone, Copy, Debug)]
+pub struct MiriSpec<'a> {
+    /// 执行 `--lib` 测试的库 crate 列表。
+    pub lib_packages: &'a [&'a str],
+    /// 执行 `--bin <name>` 测试的可执行 crate `(package, bin)` 列表。
+    pub bin_targets: &'a [(&'a str, &'a str)],
+}
+
+/// 按 `deny.toml` 执行 `cargo-deny` 依赖审计（RustSec 公告、许可证与来源）。
+///
+/// # Errors
+/// 工具安装失败或存在审计违规时返回错误。
+pub fn dependency_audit(project: &Project, config_path: &str) -> Result {
+    let tool = CARGO_DENY.install(project)?;
     command::run(project.command(tool).args([
         "--all-features",
         "--config",
-        "deny.toml",
+        config_path,
         "check",
         "--hide-inclusion-graph",
     ]))
 }
 
-pub(crate) fn miri(project: &Project) -> Result {
+/// 使用锁定的 nightly 工具链在独立 sysroot 上运行 Miri 单元测试。
+///
+/// # Errors
+/// 工具链组件安装、sysroot 构建或任一 Miri 用例失败时返回错误。
+pub fn miri(project: &Project, spec: &MiriSpec<'_>) -> Result {
     ensure_rustup_components(project, NIGHTLY, &["miri", "rust-src"])?;
     let sysroot = project.cache().join("miri-sysroot").join(NIGHTLY);
     let miri_command = || {
@@ -46,24 +62,33 @@ pub(crate) fn miri(project: &Project) -> Result {
         command::run(miri_command().arg("setup"))?;
     }
 
-    let mut lib_cmd = miri_command();
-    lib_cmd.arg("test");
-    for package in MIRI_PACKAGES.iter().copied().filter(|pkg| *pkg != "xtask") {
-        lib_cmd.args(["-p", package]);
+    if !spec.lib_packages.is_empty() {
+        let mut lib_cmd = miri_command();
+        lib_cmd.arg("test");
+        for package in spec.lib_packages {
+            lib_cmd.args(["-p", package]);
+        }
+        lib_cmd.arg("--lib");
+        command::run(&mut lib_cmd)?;
     }
-    lib_cmd.arg("--lib");
-    command::run(&mut lib_cmd)?;
 
-    let mut xtask_cmd = miri_command();
-    xtask_cmd.args(["test", "-p", "xtask", "--bin", "xtask"]);
-    command::run(&mut xtask_cmd)
+    for &(package, bin) in spec.bin_targets {
+        let mut bin_cmd = miri_command();
+        bin_cmd.args(["test", "-p", package, "--bin", bin]);
+        command::run(&mut bin_cmd)?;
+    }
+    Ok(())
 }
 
-pub(crate) fn coverage(project: &Project) -> Result {
+/// 运行 `cargo-llvm-cov` 生成全 workspace 覆盖率报告并输出与 `baseline_pct` 的差值。
+///
+/// # Errors
+/// `llvm-tools` / `cargo-llvm-cov` 安装失败或报告解析失败时返回错误。
+pub fn coverage(project: &Project, baseline_pct: f64) -> Result {
     let _lock = install_lock(project, "coverage")?;
     let toolchain = active_toolchain(project)?;
     ensure_rustup_components(project, &toolchain, &["llvm-tools"])?;
-    let tool = Tool::LlvmCov.install(project)?;
+    let tool = LLVM_COV.install(project)?;
 
     let out_dir = project.root().join("target/rust-coverage");
     fs::create_dir_all(&out_dir)?;
@@ -85,7 +110,7 @@ pub(crate) fn coverage(project: &Project) -> Result {
 
     let metadata = WorkspaceMetadata::load_no_deps(project)?;
     let report: Value = serde_json::from_slice(&fs::read(&report_path)?)?;
-    let summary = format_coverage_summary(&report, &metadata)?;
+    let summary = format_coverage_summary(&report, &metadata, baseline_pct)?;
     fs::write(&summary_path, &summary)?;
     print!("{summary}");
     Ok(())
@@ -121,9 +146,14 @@ fn ensure_rustup_components(project: &Project, toolchain: &str, components: &[&s
     command::run(&mut cmd)
 }
 
-fn format_coverage_summary(
+/// 纯函数汇总 LLVM JSON 覆盖率报告中的按包与全仓行覆盖率。
+///
+/// # Errors
+/// 报告缺少 `data[0].files` 字段时返回错误。
+pub fn format_coverage_summary(
     report: &Value,
     metadata: &WorkspaceMetadata,
+    baseline_pct: f64,
 ) -> std::result::Result<String, String> {
     let files = report["data"]
         .as_array()
@@ -159,19 +189,19 @@ fn format_coverage_summary(
 
     let mut total_covered = 0u64;
     let mut total_count = 0u64;
-    let mut out = String::from("Rust 行覆盖率基线报告（基准 85.0%）：\n");
+    let mut out = format!("Rust 行覆盖率基线报告（基准 {baseline_pct:.1}%）：\n");
     for (name, (covered, count)) in &per_package {
         total_covered += covered;
         total_count += count;
         let pct = percentage(*covered, *count);
-        let delta = pct - LINE_BASELINE;
+        let delta = pct - baseline_pct;
         let _ = writeln!(
             out,
             "  {name:<20} {covered:>5}/{count:<5} ({pct:5.1}%, 差值 {delta:+5.1}%)"
         );
     }
     let total_pct = percentage(total_covered, total_count);
-    let total_delta = total_pct - LINE_BASELINE;
+    let total_delta = total_pct - baseline_pct;
     let _ = writeln!(
         out,
         "  {:<20} {total_covered:>5}/{total_count:<5} ({total_pct:5.1}%, 差值 {total_delta:+5.1}%)",
@@ -219,7 +249,7 @@ mod tests {
             }]
         });
 
-        let summary = format_coverage_summary(&report, &metadata)?;
+        let summary = format_coverage_summary(&report, &metadata, 85.0)?;
         assert!(summary.contains("aoidos-platform"), "{summary}");
         assert!(summary.contains("90.0%"), "{summary}");
         assert!(summary.contains("+5.0%"), "{summary}");

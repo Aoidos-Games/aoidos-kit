@@ -2,6 +2,7 @@
 members = [
     "crates/aoidos-platform",
     "crates/aoidos-foundation",
+    "crates/aoidos-xtask",
     "crates/xtask",
 ]
 resolver = "3"

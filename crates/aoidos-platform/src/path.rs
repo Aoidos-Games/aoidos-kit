@@ -87,6 +87,22 @@ impl PortablePath {
         &self.0
     }
 
+    /// 返回最后一段路径的文件名。
+    pub fn file_name(&self) -> &str {
+        self.0.rsplit('/').next().unwrap_or(&self.0)
+    }
+
+    /// 返回父目录的可移植路径；若仅有一段路径则返回 `None`。
+    pub fn parent(&self) -> Option<Self> {
+        let (parent, _) = self.0.rsplit_once('/')?;
+        Some(Self(parent.to_owned()))
+    }
+
+    /// 判断任意路径段是否命中 Windows 保留设备名。
+    pub fn has_windows_device_name(&self) -> bool {
+        self.0.split('/').any(is_windows_device_name)
+    }
+
     /// 返回最后一段路径的扩展名（不含 `.`）。
     pub fn extension(&self) -> Option<&str> {
         let file_name = self.0.rsplit('/').next()?;
@@ -221,7 +237,22 @@ mod tests {
             .expect("valid portable path");
         assert_eq!(parsed.as_str(), "scenes/story/rules/main.luau");
         assert_eq!(parsed.to_string(), "scenes/story/rules/main.luau");
+        assert_eq!(parsed.file_name(), "main.luau");
+        assert_eq!(
+            parsed.parent().as_ref().map(PortablePath::as_str),
+            Some("scenes/story/rules")
+        );
+        assert!(!parsed.has_windows_device_name());
         assert_eq!(parsed.extension(), Some("luau"));
+        assert_eq!(
+            PortablePath::parse("single").expect("single").parent(),
+            None
+        );
+        assert!(
+            PortablePath::parse("nested/CON.txt")
+                .expect("device name path")
+                .has_windows_device_name()
+        );
 
         let dir = PortablePath::parse("scenes/story").expect("dir");
         let sibling = PortablePath::parse("scenes/sto").expect("sibling");

@@ -86,7 +86,9 @@ jobs:
 
       - name: Run workspace unit and doc tests
         shell: bash
-        run: cargo test --workspace
+        run: |
+          cargo test --workspace
+          cargo test -p aoidos-platform --all-features
 
       - if: success()
         uses: ./.github/actions/rust-deps-cache
