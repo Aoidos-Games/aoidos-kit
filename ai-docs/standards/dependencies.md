@@ -7,7 +7,7 @@
 | Crate | 直接依赖 | 约束与用途 |
 | --- | --- | --- |
 | `aoidos-platform` | 无 | 纯标准库，永久保持零外部依赖。 |
-| `aoidos-foundation` | `glam = "=0.33.12"` | MIT 或 Apache-2.0，与 `aoidos-historia` 所锁定的 Bevy `0.20.1` 解析的 `glam` 版本严格对齐。 |
+| `aoidos-foundation` | `glam = "=0.34.3"` | MIT 或 Apache-2.0，按消费仓实际解析版本同步对齐。 |
 
 ## 依赖准入原则
 

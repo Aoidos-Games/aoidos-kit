@@ -15,7 +15,7 @@ pub fn msvc_environment(target: &str) -> Result<Vec<(OsString, OsString)>, Strin
     #[cfg(windows)]
     {
         cc::windows_registry::find_tool(target, "cl.exe")
-            .map(|tool| tool.env().to_vec())
+            .map(|tool| tool.get_envs().to_vec())
             .ok_or_else(|| {
                 "未找到 MSVC Build Tools / Windows SDK；请安装平台 SDK 后重试".to_owned()
             })

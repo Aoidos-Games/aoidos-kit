@@ -1,10 +1,10 @@
-# 每日三平台全量质量检查与 Miri 动态诊断。
-name: Nightly diagnostics
+# 每两周（每月 1 日与 15 日）三平台全量质量检查与 Miri 动态诊断。
+name: Scheduled diagnostics
 
 on:
   schedule:
-    # 错峰执行，对应上海次日 01:33。
-    - cron: "33 17 * * *"
+    # 错峰执行，对应北京时间每月 1 日与 15 日 01:33。
+    - cron: "33 17 1,15 * *"
   workflow_dispatch:
 
 permissions:
