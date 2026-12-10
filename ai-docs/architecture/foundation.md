@@ -11,5 +11,5 @@
 
 ## 依赖对齐约定
 
-- `aoidos-foundation` 直接依赖锁定版本的 `glam`（当前 `=0.34.3`），重新导出 `Vec3` 与 `Quat`。
+- `aoidos-foundation` 直接依赖锁定版本的 `glam`（当前 `=0.33.12`），重新导出 `Vec3` 与 `Quat`。
 - 升级 `glam` 时须同步核对下游引擎消费仓（如 `aoidos-historia` 锁定的 Bevy `bevy_math`）实际解析的 `glam` 版本，避免工作区出现多版本 `glam` 冲突。

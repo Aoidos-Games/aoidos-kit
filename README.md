@@ -7,7 +7,7 @@
 | Crate | 职责 | 外部依赖 |
 | --- | --- | --- |
 | `aoidos-platform` | 宿主信息、可移植相对路径与 Windows 设备名校验、目录包含边界、原子写入与 Unix 权限、后台/超时进程执行、换行规范化、系统配置/数据/缓存目录及可选 OS 原语 | 默认无（纯标准库）；可选 `file-publication` / `crash-reporting` / `sdk-discovery` |
-| `aoidos-foundation` | 右手米制世界空间数学（`Vec3`、`Quat`、`Aabb`、`view_rotation`、`slide_xz`） | `glam = "=0.34.3"` |
+| `aoidos-foundation` | 右手米制世界空间数学（`Vec3`、`Quat`、`Aabb`、`view_rotation`、`slide_xz`） | `glam = "=0.33.12"` |
 | `aoidos-xtask` | 跨仓库可复用的工程调度内核（数据驱动分层检查、Miri、覆盖率基线、依赖审计、增量范围规划与本机 Rust Git hooks） | `aoidos-platform`、`serde_json = "=1.0.157"` |
 
 | 入口 | 内容 |
