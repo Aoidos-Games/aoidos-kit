@@ -1,10 +1,11 @@
-//! 跨平台文件系统边界检查与规范路径比较。
+//! 跨平台文件系统边界检查、规范路径比较与文件锁。
 
 use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// 路径边界校验失败原因。
 #[derive(Debug)]
@@ -166,6 +167,47 @@ pub fn remove_dir_all_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
+/// 进程间独占文件锁。文件句柄关闭时由操作系统释放锁，锁文件保留供之后使用。
+#[derive(Debug)]
+pub struct FileLock {
+    _file: fs::File,
+}
+
+impl FileLock {
+    /// 打开或创建锁文件，在给定时间内获取独占锁。超时为零时仅尝试一次。
+    ///
+    /// 调用方应使用相同的标记路径，并在协作进程可能使用时避免替换或删除该文件。
+    ///
+    /// # Errors
+    /// 锁被占用且等待超时返回 `TimedOut`，打开文件或获取锁的其他错误原样返回。
+    pub fn acquire(path: &Path, timeout: Duration) -> io::Result<Self> {
+        let started = Instant::now();
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(fs::TryLockError::WouldBlock) => {}
+                Err(fs::TryLockError::Error(error)) => return Err(error),
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(50)));
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("等待文件锁超时：{}", path.display()),
+        ))
+    }
+}
+
 /// 在同目录写入唯一临时文件并重命名覆盖目标，降低半写入风险。
 ///
 /// 若写入或重命名失败，临时文件会被自动清理，已有目标内容保持不变。
@@ -319,6 +361,22 @@ mod tests {
         {
             assert_eq!(file_identity(&metadata), None);
         }
+    }
+
+    #[test]
+    fn file_lock_waits_for_owners_and_keeps_its_marker() {
+        let scratch = new_scratch();
+        let path = scratch.0.join("tool.lock");
+        fs::write(&path, b"existing marker").expect("create lock marker");
+        let lock = FileLock::acquire(&path, Duration::ZERO).expect("lock existing marker");
+        let timeout = FileLock::acquire(&path, Duration::from_millis(5))
+            .expect_err("second owner must time out");
+        assert_eq!(timeout.kind(), io::ErrorKind::TimedOut);
+        let _other = FileLock::acquire(&scratch.0.join("other.lock"), Duration::ZERO)
+            .expect("different marker remains available");
+        drop(lock);
+        assert_eq!(fs::read(&path).expect("marker remains"), b"existing marker");
+        let _released = FileLock::acquire(&path, Duration::ZERO).expect("reacquire marker");
     }
 
     #[test]

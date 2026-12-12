@@ -14,3 +14,5 @@
 | `diagnostics` | `MiriSpec`、`miri`、`sanitize`（AddressSanitizer）、`dependency_audit`、`coverage`、`format_coverage_summary` | Miri、ASan、`cargo-deny` 审计与 85% 行覆盖率基线报告 |
 | `test_scope` | `ChangePlan`、`plan_for_paths`、`collect_changed_paths`、`print_plan`、`verify_changed` | 变更路径分类与 Cargo 反向依赖闭包增量验证 |
 | `hooks` | `install`、`check_build`（支持 `locked` 模式） | 编译并原子安装 `.githooks/hooks.rs` 本机 Rust Git hooks |
+
+安装与下载复用 [`FileLock`](platform.md)。下载按目标路径互斥，取得锁后重新校验现有文件。不同目标可并行下载，等待锁占用下载的超时预算。目标目录保留 `.aoidos-download-locks/` 供进程共享。
