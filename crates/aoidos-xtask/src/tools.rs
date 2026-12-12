@@ -1,12 +1,16 @@
 //! 管理锁定开发工具的互斥锁、原子暂存与按需安装。
 
-use std::fs::{self, File, OpenOptions};
+use std::fs;
+#[cfg(feature = "download")]
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(feature = "download")]
+use std::time::Instant;
 
-use aoidos_platform::{HOST_ARCH, HOST_OS_NAME, executable_name};
+use aoidos_platform::{FileLock, HOST_ARCH, HOST_OS_NAME, executable_name};
 
 use crate::paths::Project;
 use crate::{Result, command};
@@ -87,41 +91,19 @@ impl CargoTool {
 
 /// 进程间文件锁，防止并发安装或 Miri sysroot 初始化相互破坏。
 pub struct InstallLock {
-    path: PathBuf,
-    _file: File,
-}
-
-impl Drop for InstallLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
+    _lock: FileLock,
 }
 
 /// 获取指定名称的仓库级安装互斥锁。
 ///
 /// # Errors
-/// 锁目录创建失败或等待锁超时时返回错误。
+/// 锁目录创建失败、打开锁文件失败或等待锁超时时返回错误。
 pub fn install_lock(project: &Project, name: &str) -> Result<InstallLock> {
     let locks_dir = project.cache().join("locks");
     fs::create_dir_all(&locks_dir)?;
     let path = locks_dir.join(format!("{name}.lock"));
-    let started = Instant::now();
-    loop {
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok(InstallLock { path, _file: file }),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if started.elapsed() >= LOCK_TIMEOUT {
-                    return Err(format!(
-                        "等待安装锁超时（{}）：若确认无并发安装进程，可手动清理该锁文件",
-                        path.display()
-                    )
-                    .into());
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
+    let lock = FileLock::acquire(&path, LOCK_TIMEOUT)?;
+    Ok(InstallLock { _lock: lock })
 }
 
 /// 原子发布用的临时暂存目录；`Drop` 时自动清理未发布的残留目录。
@@ -222,10 +204,11 @@ pub fn verify_sha256(path: &Path, expected_hex: &str) -> Result {
 
 /// 在给定超时内通过 `curl` 下载文件至同目录临时路径，校验 SHA-256 后原子落位至 `destination`。
 ///
-/// 若目标文件已存在且校验通过，则直接复用不重复下载。
+/// 同一目标的并发下载共享目标父目录下的文件锁。等待结束后重新检查目标的摘要，
+/// 已校验的文件可直接复用。等待锁和下载共用超时预算。
 ///
 /// # Errors
-/// 下载超时、失败、SHA-256 不匹配或重命名失败时返回错误，且不污染已有目标文件。
+/// 等待或下载超时、下载失败、SHA-256 不匹配或重命名失败时返回错误，且不污染已有目标文件。
 #[cfg(feature = "download")]
 pub fn download_and_verify(
     project: &Project,
@@ -234,20 +217,40 @@ pub fn download_and_verify(
     expected_sha256: &str,
     timeout: Duration,
 ) -> Result {
-    if destination.is_file() && verify_sha256(destination, expected_sha256).is_ok() {
+    let started = Instant::now();
+    let has_verified_file =
+        || destination.is_file() && verify_sha256(destination, expected_sha256).is_ok();
+    if has_verified_file() {
         return Ok(());
     }
     let parent = destination.parent().ok_or("下载目标路径缺少父目录")?;
-    fs::create_dir_all(parent)?;
-    let staging = Staging::create(parent, "download")?;
     let file_name = destination.file_name().ok_or("下载目标路径缺少文件名")?;
-    let pending = staging.path().join(file_name);
+    let locks = parent.join(".aoidos-download-locks");
+    fs::create_dir_all(&locks)?;
+    let _lock = FileLock::acquire(
+        &locks.join(file_name),
+        timeout.saturating_sub(started.elapsed()),
+    )?;
+    if has_verified_file() {
+        return Ok(());
+    }
+
+    let staging = Staging::create(parent, "download")?;
+    let pending = std::path::absolute(staging.path())?.join(file_name);
 
     let mut cmd = project.command("curl");
     cmd.args(["-fsSL", "--retry", "3", "--output"])
         .arg(&pending)
         .arg(url);
-    command::timed(&mut cmd, timeout)?;
+    let remaining = timeout.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("下载超时：{}", destination.display()),
+        )
+        .into());
+    }
+    command::timed(&mut cmd, remaining)?;
     verify_sha256(&pending, expected_sha256)?;
     fs::rename(&pending, destination)?;
     Ok(())

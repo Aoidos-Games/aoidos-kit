@@ -57,7 +57,8 @@ pub fn exec_or_wait(command: &mut Command) -> io::Result<ExitStatus> {
     }
 }
 
-/// 在给定超时内运行子进程；超时时终止整个进程树并返回 `TimedOut` 错误。
+/// 在给定超时内运行子进程。首次到达截止时间的轮询会查询进程状态；
+/// 已观察到退出时返回其状态，仍运行时终止进程树并返回 `TimedOut`。
 ///
 /// Unix 下会将子进程放入独立进程组以便整树清理；Windows 下调用 `taskkill.exe /F /T /PID`。
 ///
@@ -71,47 +72,139 @@ pub fn run_with_timeout(command: &mut Command, timeout: Duration) -> io::Result<
         command.process_group(0);
     }
     let mut child = command.stdin(Stdio::null()).spawn()?;
+    wait_for_child(&mut child, started, timeout)
+}
+
+fn wait_for_child(
+    child: &mut Child,
+    started: Instant,
+    timeout: Duration,
+) -> io::Result<ExitStatus> {
+    const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
     loop {
-        match child.try_wait()? {
-            Some(status) => return Ok(status),
-            None if started.elapsed() < timeout => thread::sleep(Duration::from_millis(50)),
-            None => {
-                let _ = stop_process_tree(&mut child);
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("process timed out after {timeout:?}"),
+        let at_deadline = started.elapsed() >= timeout;
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if at_deadline => {
+                return Err(abort_child(
+                    child,
+                    io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("process timed out after {timeout:?}"),
+                    ),
                 ));
             }
+            Ok(None) => {}
+            Err(error) => return Err(abort_child(child, error)),
         }
+
+        // 确保在截止时间查询一次状态，即使上一次查询恰好跨过截止时间。
+        thread::sleep(POLL_INTERVAL.min(timeout.saturating_sub(started.elapsed())));
     }
 }
 
-fn stop_process_tree(child: &mut Child) -> io::Result<ExitStatus> {
+fn abort_child(child: &mut Child, error: io::Error) -> io::Error {
+    match stop_process_tree(child) {
+        Ok(()) => error,
+        Err(cleanup) => io::Error::new(
+            error.kind(),
+            format!("{error}; process cleanup failed: {cleanup}"),
+        ),
+    }
+}
+
+fn stop_process_tree(child: &mut Child) -> io::Result<()> {
     let pid = child.id();
-    let tree = if cfg!(windows) {
-        Command::new("taskkill.exe")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .output()
+    let (program, output) = if cfg!(windows) {
+        (
+            "taskkill.exe",
+            Command::new("taskkill.exe")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .output(),
+        )
     } else {
-        Command::new("/bin/kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .output()
+        (
+            "/bin/kill",
+            Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .output(),
+        )
     };
-    match tree {
-        Ok(output) if output.status.success() => child.wait(),
-        _ => {
-            if let Some(status) = child.try_wait()? {
-                return Ok(status);
-            }
-            let _ = child.kill();
-            child.wait()
-        }
+    let tree_error = match output {
+        Ok(output) if output.status.success() => return child.wait().map(|_| ()),
+        Ok(output) => format!(
+            "{program} could not stop process tree {pid} ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        ),
+        Err(error) => format!("could not start {program} for process tree {pid}: {error}"),
+    };
+
+    // 整树清理失败后仍尝试回收直接子进程，并保留完整的诊断。
+    let fallback = match child.kill() {
+        Ok(()) => child.wait().map(|_| ()),
+        Err(kill_error) => match child.try_wait() {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(kill_error),
+            Err(wait_error) => Err(io::Error::other(format!("{kill_error}; {wait_error}"))),
+        },
+    };
+    match fallback {
+        Ok(()) => Err(io::Error::other(tree_error)),
+        Err(error) => Err(io::Error::other(format!(
+            "{tree_error}; could not reap process {pid}: {error}"
+        ))),
     }
 }
 
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
+
+    #[cfg(not(miri))]
+    #[test]
+    fn running_child_is_terminated_after_timeout() {
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 5"]);
+            command
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/D", "/C", "ping -n 20 127.0.0.1 >NUL"]);
+            command
+        };
+        let error = run_with_timeout(&mut command, Duration::from_millis(250))
+            .err()
+            .map(|error| (error.kind(), error.to_string()));
+        assert_eq!(
+            error,
+            Some((
+                io::ErrorKind::TimedOut,
+                "process timed out after 250ms".to_owned()
+            )),
+            "running process must time out and be cleaned up"
+        );
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn final_poll_preserves_an_already_exited_child_status() -> io::Result<()> {
+        #[cfg(unix)]
+        let mut child = Command::new("/bin/sh").args(["-c", "exit 17"]).spawn()?;
+        #[cfg(windows)]
+        let mut child = Command::new("cmd.exe")
+            .args(["/D", "/C", "exit 17"])
+            .spawn()?;
+        assert_eq!(child.wait()?.code(), Some(17));
+
+        let status = wait_for_child(&mut child, Instant::now(), Duration::ZERO)?;
+        assert_eq!(status.code(), Some(17));
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]

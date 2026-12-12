@@ -20,9 +20,9 @@ pub mod text;
 
 pub use dirs::{cache_dir, cache_dir_for, config_dir, config_dir_for, data_dir, data_dir_for};
 pub use fs::{
-    ContainmentError, FileIdentity, canonical_directory, contained_path, create_dir_with_unix_mode,
-    exists_without_following, file_identity, remove_dir_all_if_exists, remove_file_if_exists,
-    same_canonical_path, set_unix_mode, write_atomic_replace,
+    ContainmentError, FileIdentity, FileLock, canonical_directory, contained_path,
+    create_dir_with_unix_mode, exists_without_following, file_identity, remove_dir_all_if_exists,
+    remove_file_if_exists, same_canonical_path, set_unix_mode, write_atomic_replace,
 };
 pub use host::{
     HOST_ARCH, HOST_OS, HOST_OS_NAME, HOST_USES_MSVC_ABI, HostOs, executable_extension_matches,

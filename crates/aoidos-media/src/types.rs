@@ -2,6 +2,7 @@
 //!
 //! 本模块不暴露任何 FFmpeg 或 `libass` 裸指针/C 类型，供上层产品仓以纯安全 Rust 消费。
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::io;
@@ -200,45 +201,75 @@ impl AudioPcmChunk {
     /// 目标 AI 语音识别标准采样率（16kHz）。
     pub const ASR_TARGET_SAMPLE_RATE: u32 = 16_000;
 
-    /// 将任意声道数与采样率的交错 `f32` PCM 转换为 16kHz Mono `f32` PCM，
-    /// 供 `aoidos-asr-worker` 的 Silero VAD 与 `whisper.cpp` 直接消费。
+    /// 借用交错 `f32` PCM 并转换为 16 kHz 单声道。
+    ///
+    /// # Errors
+    ///
+    /// 采样率或声道数为零，或样本数与声道数不对齐时，返回 [`MediaError::UnsupportedFormat`]。
     pub fn to_asr_pcm_16k_mono(&self) -> Result<Self, MediaError> {
-        if self.sample_rate == 0 || self.channels == 0 {
+        Self::convert_asr_pcm(
+            self.pts,
+            self.sample_rate,
+            self.channels,
+            Cow::Borrowed(&self.samples),
+        )
+    }
+
+    /// 消耗交错 `f32` PCM 并转换为 16 kHz 单声道，目标格式的输入直接复用样本缓冲区。
+    ///
+    /// # Errors
+    ///
+    /// 采样率或声道数为零，或样本数与声道数不对齐时，返回 [`MediaError::UnsupportedFormat`]。
+    pub fn into_asr_pcm_16k_mono(self) -> Result<Self, MediaError> {
+        Self::convert_asr_pcm(
+            self.pts,
+            self.sample_rate,
+            self.channels,
+            Cow::Owned(self.samples),
+        )
+    }
+
+    fn convert_asr_pcm(
+        pts: Pts,
+        sample_rate: u32,
+        channels: u16,
+        samples: Cow<'_, [f32]>,
+    ) -> Result<Self, MediaError> {
+        if sample_rate == 0 || channels == 0 {
             return Err(MediaError::UnsupportedFormat(
                 "音频采样率与声道数必须大于 0".into(),
             ));
         }
-        let ch = usize::from(self.channels);
-        if !self.samples.len().is_multiple_of(ch) {
+        let ch = usize::from(channels);
+        if !samples.len().is_multiple_of(ch) {
             return Err(MediaError::UnsupportedFormat(
                 "交错 PCM 采样长度与声道数不对齐".into(),
             ));
         }
 
-        // 1. 下混为单声道（均值混合）
-        let frame_count = self.samples.len() / ch;
-        let mut mono = Vec::with_capacity(frame_count);
-        if ch == 1 {
-            mono.extend_from_slice(&self.samples);
+        let mono = if ch == 1 {
+            samples
         } else {
-            let inv = 1.0_f32 / f32::from(self.channels);
-            for frame in self.samples.chunks_exact(ch) {
-                let sum: f32 = frame.iter().copied().sum();
-                mono.push(sum * inv);
-            }
-        }
+            let inv = 1.0_f32 / f32::from(channels);
+            Cow::Owned(
+                samples
+                    .chunks_exact(ch)
+                    .map(|frame| frame.iter().copied().sum::<f32>() * inv)
+                    .collect(),
+            )
+        };
 
-        // 2. 线性插值重采样至 16kHz
-        if self.sample_rate == Self::ASR_TARGET_SAMPLE_RATE || mono.is_empty() {
+        // 目标格式可直接使用已有样本；其余单声道数据直接从源缓冲区插值。
+        if sample_rate == Self::ASR_TARGET_SAMPLE_RATE || mono.is_empty() {
             return Ok(Self {
-                pts: self.pts,
+                pts,
                 sample_rate: Self::ASR_TARGET_SAMPLE_RATE,
                 channels: 1,
-                samples: mono,
+                samples: mono.into_owned(),
             });
         }
 
-        let ratio = f64::from(self.sample_rate) / f64::from(Self::ASR_TARGET_SAMPLE_RATE);
+        let ratio = f64::from(sample_rate) / f64::from(Self::ASR_TARGET_SAMPLE_RATE);
         let out_len = ((mono.len() as f64) / ratio).round().max(1.0) as usize;
         let mut resampled = Vec::with_capacity(out_len);
         let last_idx = mono.len() - 1;
@@ -253,7 +284,7 @@ impl AudioPcmChunk {
         }
 
         Ok(Self {
-            pts: self.pts,
+            pts,
             sample_rate: Self::ASR_TARGET_SAMPLE_RATE,
             channels: 1,
             samples: resampled,

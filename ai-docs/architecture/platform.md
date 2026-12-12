@@ -8,10 +8,14 @@
 | --- | --- | --- |
 | `host` | `HostOs`、`HOST_OS`、`HOST_ARCH`、`HOST_OS_NAME`、`HOST_USES_MSVC_ABI`、`executable_name`、`executable_extension_matches` | 统一当前编译单元的宿主操作系统、架构、MSVC ABI 标识以及跨平台可执行文件名/后缀规则。 |
 | `path` | `PortablePath`（含 `file_name`、`parent`、`extension`、`starts_with_dir`、`has_windows_device_name`）、`PortablePathError`、`display_portable_path`、`is_dos_device_name`、`is_windows_device_name` | 逻辑相对路径强制使用 `/` 分隔；拒绝 `\`、`:`、控制字符、绝对前缀、`..`、非 UTF-8 或空路径；提供 Windows 传统与扩展保留设备名校验。 |
-| `fs` | `ContainmentError`、`FileIdentity`、`canonical_directory`、`contained_path`、`same_canonical_path`、`exists_without_following`、`file_identity`、`set_unix_mode`、`create_dir_with_unix_mode`、`remove_file_if_exists`、`remove_dir_all_if_exists`、`write_atomic_replace` | 校验目录身份与根目录包含边界（阻止符号链接逃逸）；提供 Unix 文件身份、权限设置、幂等清理与同目录临时文件原子覆盖写入。 |
+| `fs` | `ContainmentError`、`FileIdentity`、`FileLock`、`canonical_directory`、`contained_path`、`same_canonical_path`、`exists_without_following`、`file_identity`、`set_unix_mode`、`create_dir_with_unix_mode`、`remove_file_if_exists`、`remove_dir_all_if_exists`、`write_atomic_replace` | 校验目录身份与根目录包含边界（阻止符号链接逃逸）；提供 Unix 文件身份、权限设置、幂等清理与同目录临时文件原子覆盖写入，以及进程间文件互斥。 |
 | `process` | `spawn_background`、`forwarded_exit_code`、`exec_or_wait`、`run_with_timeout` | 后台启动子进程（Windows `CREATE_NO_WINDOW`）、统一退出码转换（含 Unix 信号 `128 + signal`）、Unix `exec` / 非 Unix 等待，以及超时整树清理。 |
 | `text` | `normalize_line_endings` | 将 `\r\n` 与孤立 `\r` 统一规范化为 `\n`；输入为纯 LF 时返回 `Cow::Borrowed` 零分配。 |
 | `dirs` | `config_dir`、`data_dir`、`cache_dir`、`config_dir_for`、`data_dir_for`、`cache_dir_for` | 按三平台规范解析应用配置、数据与缓存目录；提供纯内存可注入查询函数以支持确定性单测与 Miri。 |
+
+`FileLock::acquire` 通过操作系统锁定专用文件，文件句柄关闭或持有进程退出时释放锁。锁文件保留在原处，确保后续调用锁定同一个文件。
+
+`run_with_timeout` 使用同一截止时间判断进程状态并限制轮询等待，超时后尝试清理子进程树。
 
 ## 可选原生 Feature（默认关闭）
 

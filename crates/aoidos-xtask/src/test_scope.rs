@@ -7,7 +7,7 @@ use aoidos_platform::display_portable_path;
 
 use crate::layering::LayeringPolicy;
 use crate::metadata::WorkspaceMetadata;
-use crate::paths::Project;
+use crate::paths::{Project, normalize_path};
 use crate::{Result, command, hooks, layering, run_clippy, run_format};
 
 /// 根据变更路径集合计算出的增量验证计划。
@@ -26,11 +26,11 @@ pub struct ChangePlan {
 /// 打印当前工作树（或相对 `base`）的增量验证计划。
 ///
 /// # Errors
-/// `cargo metadata` 加载失败时返回错误。
+/// Git 变更收集或 `cargo metadata` 加载失败时返回错误。
 pub fn print_plan(project: &Project, base: Option<&str>) -> Result {
     let changed = collect_changed_paths(project, base)?;
     let metadata = WorkspaceMetadata::load_no_deps(project)?;
-    let plan = plan_for_paths(&changed, &metadata, project.root());
+    let plan = plan_for_checkout(&changed, &metadata, project.root());
     println!(
         "changed_files={}\nfull_scope={}\ndocs_only={}\nhooks={}\npackages={}",
         changed.len(),
@@ -59,7 +59,7 @@ pub fn verify_changed(
         return Ok(());
     }
     let metadata = WorkspaceMetadata::load_no_deps(project)?;
-    let plan = plan_for_paths(&changed, &metadata, project.root());
+    let plan = plan_for_checkout(&changed, &metadata, project.root());
     if plan.docs_only {
         println!("仅检测到 Markdown / LICENSE 文档变更，跳过 Rust 编译与测试。");
         return Ok(());
@@ -96,46 +96,85 @@ pub fn verify_changed(
 /// 通过 `git diff` 与未跟踪文件收集当前工作区变更路径。
 ///
 /// # Errors
-/// 返回收集到的路径列表（Git 命令不可用时返回空列表）。
+/// Git 命令失败、基线无法解析或变更路径无法解码为 UTF-8 时返回错误。
 pub fn collect_changed_paths(project: &Project, base: Option<&str>) -> Result<Vec<String>> {
+    let reference = format!("{}^{{tree}}", base.unwrap_or("HEAD"));
+    let tree = command::output(project.command("git").args([
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &reference,
+    ]))?;
+    let tree = std::str::from_utf8(&tree.stdout)?.trim_end();
+    // 改名按删除和新增报告，避免只看 Rust 文件改名后的 Markdown 路径。
+    let tracked = command::output(project.command("git").args([
+        "diff",
+        "--no-ext-diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--end-of-options",
+        tree,
+        "--",
+    ]))?;
+    let untracked = command::output(project.command("git").args([
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+    ]))?;
+
     let mut paths = BTreeSet::new();
-    let reference = base.unwrap_or("HEAD");
-    if let Ok(output) =
-        command::output(
-            project
-                .command("git")
-                .args(["diff", "--name-only", reference]),
-        )
-    {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                paths.insert(trimmed.to_owned());
-            }
+    for output in [tracked.stdout, untracked.stdout] {
+        if !output.is_empty() && !output.ends_with(&[0]) {
+            return Err("Git 变更路径列表缺少 NUL 结束符".into());
         }
-    }
-    if let Ok(output) =
-        command::output(
-            project
-                .command("git")
-                .args(["ls-files", "--others", "--exclude-standard"]),
-        )
-    {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                paths.insert(trimmed.to_owned());
-            }
-        }
+        paths.extend(
+            std::str::from_utf8(&output)?
+                .split_terminator('\0')
+                .map(str::to_owned),
+        );
     }
     Ok(paths.into_iter().collect())
 }
 
-/// 纯函数：由变更相对路径与 workspace 元数据计算反向依赖闭包。
+/// 纯函数：由 Git 相对路径与 workspace 元数据计算反向依赖闭包。
+///
+/// Git 使用 `/` 分隔路径，Unix 文件名中的反斜杠保留字面含义。
+/// 依赖路径在此入口按字面规范化，不访问文件系统。
 pub fn plan_for_paths(
     changed_paths: &[String],
     metadata: &WorkspaceMetadata,
     root: &Path,
+) -> ChangePlan {
+    plan_with_package_paths(changed_paths, metadata, root, |declared, member| {
+        normalize_path(declared) == normalize_path(member)
+    })
+}
+
+fn plan_for_checkout(
+    changed_paths: &[String],
+    metadata: &WorkspaceMetadata,
+    root: &Path,
+) -> ChangePlan {
+    plan_with_package_paths(changed_paths, metadata, root, |declared, member| {
+        if declared == member {
+            return true;
+        }
+        match (declared.canonicalize(), member.canonicalize()) {
+            (Ok(declared), Ok(member)) => declared == member,
+            // 无法确认实际目录时，同名依赖仍纳入检查。
+            _ => true,
+        }
+    })
+}
+
+fn plan_with_package_paths(
+    changed_paths: &[String],
+    metadata: &WorkspaceMetadata,
+    root: &Path,
+    same_package_path: impl Fn(&Path, &Path) -> bool,
 ) -> ChangePlan {
     let mut plan = ChangePlan {
         full_scope: false,
@@ -153,10 +192,20 @@ pub fn plan_for_paths(
         })
         .collect();
 
+    let member_dirs: BTreeMap<_, _> = metadata
+        .packages
+        .iter()
+        .map(|pkg| (pkg.name.as_str(), pkg.directory.as_path()))
+        .collect();
     let mut reverse_deps: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for pkg in &metadata.packages {
         for dep in &pkg.dependencies {
-            if metadata.packages.iter().any(|m| m.name == dep.name) {
+            if member_dirs.get(dep.name.as_str()).is_some_and(|directory| {
+                // 无声明路径的同名依赖可能由 Cargo patch 指向工作区，仍纳入检查。
+                dep.path
+                    .as_deref()
+                    .is_none_or(|path| same_package_path(path, directory))
+            }) {
                 reverse_deps
                     .entry(dep.name.as_str())
                     .or_default()
@@ -166,31 +215,31 @@ pub fn plan_for_paths(
     }
 
     let mut direct_packages = VecDeque::new();
-    for raw in changed_paths {
-        let normalized = raw.replace('\\', "/");
-        if normalized.ends_with(".md") || normalized == "LICENSE" {
+    for changed_path in changed_paths {
+        let changed_path = changed_path.as_str();
+        if changed_path.ends_with(".md") || changed_path == "LICENSE" {
             continue;
         }
         plan.docs_only = false;
 
-        if normalized.starts_with(".githooks/") {
+        if changed_path.starts_with(".githooks/") {
             plan.hooks = true;
             continue;
         }
         if matches!(
-            normalized.as_str(),
+            changed_path,
             "Cargo.toml"
                 | "Cargo.lock"
                 | "rust-toolchain.toml"
                 | "deny.toml"
                 | ".cargo/config.toml"
-        ) || normalized.starts_with(".github/")
+        ) || changed_path.starts_with(".github/")
         {
             plan.full_scope = true;
             continue;
         }
         if let Some((name, _)) = member_prefixes.iter().find(|(_, prefix)| {
-            normalized == *prefix || normalized.starts_with(&format!("{prefix}/"))
+            changed_path == *prefix || changed_path.starts_with(&format!("{prefix}/"))
         }) {
             if *name == "xtask" {
                 plan.hooks = true;
@@ -289,6 +338,32 @@ mod tests {
         assert!(plan.packages.contains("aoidos-platform"));
         assert!(plan.packages.contains("aoidos-xtask"));
         assert!(!plan.packages.contains("aoidos-foundation"));
+    }
+
+    #[test]
+    fn same_named_external_path_does_not_expand_workspace_checks() {
+        let mut metadata = sample_metadata();
+        metadata.packages[1].dependencies[0].path =
+            Some(PathBuf::from("/other/crates/aoidos-platform"));
+        let plan = plan_for_paths(
+            &["crates/aoidos-platform/src/path.rs".to_owned()],
+            &metadata,
+            Path::new("/repo"),
+        );
+        assert_eq!(
+            plan.packages.into_iter().collect::<Vec<_>>(),
+            ["aoidos-platform"]
+        );
+    }
+
+    #[test]
+    fn literal_backslash_in_git_name_is_not_a_directory_separator() {
+        let plan = plan_for_paths(
+            &[r"crates/aoidos-platform\path.rs".to_owned()],
+            &sample_metadata(),
+            Path::new("/repo"),
+        );
+        assert!(plan.full_scope);
     }
 
     #[test]

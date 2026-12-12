@@ -1,5 +1,4 @@
-# PR 与主分支推送门禁：格式、分层依赖检查、Clippy、Git hooks、依赖审计、三平台测试与 Miri。
-# 纯 Markdown 与根目录 LICENSE 变更直接跳过。
+# PR 与主分支推送门禁；计划诊断通过 workflow_call 扩展到三平台全量质量检查。
 name: CI
 
 on:
@@ -12,6 +11,12 @@ on:
     paths-ignore:
       - "**/*.md"
       - "LICENSE"
+  workflow_call:
+    inputs:
+      full-quality:
+        description: 在三平台运行完整 cargo quality
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,13 +24,54 @@ permissions:
 env:
   CARGO_HOME: ${{ github.workspace }}/.toolchain/cargo
   RUSTUP_HOME: ${{ github.workspace }}/.toolchain/rustup
+  CARGO_INCREMENTAL: "0"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  scope:
+    name: Resolve PR module scope
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      packages: ${{ steps.plan.outputs.packages }}
+      features: ${{ steps.plan.outputs.features }}
+      miri: ${{ steps.plan.outputs.miri }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify module selection
+        shell: bash
+        run: python3 -B -m unittest discover -s .github/scripts -p test_ci_scope.py
+
+      - name: Classify changes from the PR merge commit
+        id: paths
+        shell: bash
+        run: python3 -B .github/scripts/ci_scope.py paths
+
+      - uses: ./.github/actions/project-toolchain
+        if: steps.paths.outputs.roots != ''
+
+      - uses: ./.github/actions/rust-deps-cache
+        if: steps.paths.outputs.roots != ''
+
+      - name: Resolve affected Cargo packages and diagnostics
+        id: plan
+        shell: bash
+        env:
+          KIT_SCOPE_MODULE: ${{ steps.paths.outputs.module }}
+          KIT_SCOPE_ROOTS: ${{ steps.paths.outputs.roots }}
+        run: python3 -B .github/scripts/ci_scope.py plan
+
   format-and-lint:
+    needs: scope
+    if: ${{ !cancelled() }}
     name: Format, layering, clippy and audit (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -35,44 +81,44 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/project-toolchain
-        with:
-          components: "rustfmt,clippy"
 
       - uses: ./.github/actions/rust-deps-cache
+        id: cache
         with:
-          profile: ci-lint
+          profile: ${{ !inputs.full-quality && 'ci-lint' || '' }}
+          audit-tool: "true"
 
-      - name: Check Rust formatting
+      - name: Check Rust formatting, layering, Clippy and hook build
+        if: ${{ !inputs.full-quality }}
         shell: bash
-        run: cargo format --check
-
-      - name: Check workspace layering and Clippy
-        shell: bash
-        run: cargo lint --check
-
-      - name: Verify native Git hooks build
-        shell: bash
-        run: cargo hooks check
+        env:
+          KIT_TEST_PACKAGES: ${{ needs.scope.outputs.packages }}
+        run: bash .github/scripts/check-workspace.sh lint
 
       - name: Check RustSec advisories, licenses and dependency policy
         shell: bash
         run: cargo dependency-audit
 
-      - if: success()
+      - if: success() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/rust-deps-cache
         with:
-          profile: ci-lint
+          profile: ${{ !inputs.full-quality && 'ci-lint' || '' }}
           mode: save
-          save-downloads: "true"
+          audit-tool: "true"
+          downloads-hit: ${{ steps.cache.outputs.downloads-hit }}
+          build-hit: ${{ steps.cache.outputs.build-hit }}
+          audit-hit: ${{ steps.cache.outputs.audit-hit }}
 
   test:
+    needs: scope
+    if: ${{ !cancelled() }}
     name: Workspace tests (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, windows-2025, macos-26]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,24 +127,29 @@ jobs:
       - uses: ./.github/actions/project-toolchain
 
       - uses: ./.github/actions/rust-deps-cache
+        id: cache
         with:
-          profile: ci-test
+          profile: ${{ inputs.full-quality && 'quality' || 'ci-test' }}
 
-      - name: Run workspace unit and doc tests
+      - name: Run workspace tests or scheduled full quality checks
         shell: bash
-        run: |
-          cargo test --workspace
-          cargo test -p aoidos-platform --all-features
-          cargo test -p aoidos-xtask --all-features
+        env:
+          KIT_FULL_QUALITY: ${{ inputs.full-quality }}
+          KIT_TEST_PACKAGES: ${{ needs.scope.outputs.packages }}
+          KIT_TEST_FEATURES: ${{ needs.scope.outputs.features }}
+        run: bash .github/scripts/check-workspace.sh test
 
-      - if: success()
+      - if: success() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/rust-deps-cache
         with:
-          profile: ci-test
+          profile: ${{ inputs.full-quality && 'quality' || 'ci-test' }}
           mode: save
-          save-downloads: "true"
+          downloads-hit: ${{ steps.cache.outputs.downloads-hit }}
+          build-hit: ${{ steps.cache.outputs.build-hit }}
 
   miri:
+    needs: scope
+    if: ${{ !cancelled() && (inputs.full-quality || needs.scope.outputs.miri != 'false') }}
     name: Miri UB check (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -108,6 +159,7 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/project-toolchain
+      - uses: ./.github/actions/rust-deps-cache
 
       - name: Run Miri on pure Rust workspace crates
         shell: bash
