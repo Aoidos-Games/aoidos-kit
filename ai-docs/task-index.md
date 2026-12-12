@@ -27,3 +27,4 @@
 | 003 | [下游消费仓接入与单一权威源收口](task/003-consumer-integration.md) | `in-progress` | 002、004 | `aoidos-historia` 已完成接入与副本清理（PR #57）；待 `aoidos-echo` 落地后接入 |
 | 004 | [`aoidos-platform` 扩充与可复用 `aoidos-xtask` 抽离](task/004-reusable-xtask-and-platform-primitives.md) | `done` | 001、002 | `aoidos-platform` 新增 `cache_dir` / 原子写入 / 超时进程树清理与可选 OS FFI feature；抽离跨仓库可复用 `aoidos-xtask` 库并将 `crates/xtask` 收薄（随 PR #3/#5 合入） |
 | 005 | [`aoidos-media` 纯 C FFI 隔离与安全媒体封装](task/005-aoidos-media-ffi-boundary.md) | `implemented` | 004 | 新增 L2 `aoidos-media`（安全领域类型、`sdk-lock.toml` 解析、16kHz Mono PCM 重采样、`AssRenderer`、`MediaDecoder` 与可选 `native-ffmpeg`/`native-libass` 极薄 `extern "C"` 隔离层，零 `cxx`），通过 `cargo quality` |
+| 006 | [平台并发与媒体缓冲复用](task/006-platform-concurrency-and-media-buffers.md) | `implemented` | 004、005 | 安装与下载共用系统文件锁，统一进程超时边界，PCM 支持所有权转移 |
