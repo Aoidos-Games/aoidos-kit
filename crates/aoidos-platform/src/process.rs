@@ -178,9 +178,16 @@ mod tests {
             command
         };
         let error = run_with_timeout(&mut command, Duration::from_millis(250))
-            .expect_err("running process must time out");
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(error.to_string(), "process timed out after 250ms");
+            .err()
+            .map(|error| (error.kind(), error.to_string()));
+        assert_eq!(
+            error,
+            Some((
+                io::ErrorKind::TimedOut,
+                "process timed out after 250ms".to_owned()
+            )),
+            "running process must time out and be cleaned up"
+        );
     }
 
     #[cfg(not(miri))]
