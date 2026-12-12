@@ -64,7 +64,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_chunk_downmixes_and_resamples_to_16khz_mono() {
+    fn audio_chunk_downmixes_and_resamples_to_16khz_mono() -> Result<(), MediaError> {
         // 48kHz 双声道直流信号（左 0.25，右 0.75 -> 单声道均值 0.50）
         let mut samples = Vec::with_capacity(480 * 2);
         for _ in 0..480 {
@@ -77,10 +77,8 @@ mod tests {
             channels: 2,
             samples,
         };
-        let asr = match chunk.to_asr_pcm_16k_mono() {
-            Ok(v) => v,
-            Err(err) => panic!("重采样失败：{err}"),
-        };
+        let asr = chunk.to_asr_pcm_16k_mono()?;
+        assert_eq!(chunk.into_asr_pcm_16k_mono()?, asr);
         assert_eq!(asr.sample_rate, AudioPcmChunk::ASR_TARGET_SAMPLE_RATE);
         assert_eq!(asr.channels, 1);
         assert_eq!(asr.pts, Pts::from_millis(100));
@@ -88,6 +86,37 @@ mod tests {
         for &s in &asr.samples {
             assert!((s - 0.5).abs() < 1e-5, "预期单声道均值 0.5，实际 {s}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn asr_pcm_reuses_owned_target_format_samples() -> Result<(), MediaError> {
+        let chunk = AudioPcmChunk {
+            pts: Pts::from_millis(250),
+            sample_rate: AudioPcmChunk::ASR_TARGET_SAMPLE_RATE,
+            channels: 1,
+            samples: vec![-1.0, 0.0, 1.0],
+        };
+        let sample_buffer = chunk.samples.as_ptr();
+        let asr = chunk.into_asr_pcm_16k_mono()?;
+        assert_eq!(asr.samples.as_ptr(), sample_buffer, "应复用输入缓冲区");
+        assert_eq!(asr.samples, [-1.0, 0.0, 1.0]);
+        assert_eq!(asr.pts, Pts::from_millis(250));
+        Ok(())
+    }
+
+    #[test]
+    fn asr_pcm_interpolates_mono_samples() -> Result<(), MediaError> {
+        let chunk = AudioPcmChunk {
+            pts: Pts::ZERO,
+            sample_rate: 8_000,
+            channels: 1,
+            samples: vec![-1.0, 1.0],
+        };
+        let asr = chunk.to_asr_pcm_16k_mono()?;
+        assert_eq!(asr.samples, [-1.0, 0.0, 1.0, 1.0]);
+        assert_eq!(chunk.into_asr_pcm_16k_mono()?, asr);
+        Ok(())
     }
 
     #[test]
@@ -102,6 +131,10 @@ mod tests {
             bad_rate.to_asr_pcm_16k_mono(),
             Err(MediaError::UnsupportedFormat(_))
         ));
+        assert!(matches!(
+            bad_rate.into_asr_pcm_16k_mono(),
+            Err(MediaError::UnsupportedFormat(_))
+        ));
 
         let unaligned = AudioPcmChunk {
             pts: Pts::ZERO,
@@ -111,6 +144,10 @@ mod tests {
         };
         assert!(matches!(
             unaligned.to_asr_pcm_16k_mono(),
+            Err(MediaError::UnsupportedFormat(_))
+        ));
+        assert!(matches!(
+            unaligned.into_asr_pcm_16k_mono(),
             Err(MediaError::UnsupportedFormat(_))
         ));
     }

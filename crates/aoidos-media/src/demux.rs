@@ -1,9 +1,9 @@
 //! 双解复用器（Dual Demuxer）与 FFmpeg LGPL 解码安全抽象。
 //!
-//! `aoidos-echo` 对同一本地视频文件同时打开两个只读解复用上下文：
-//! - [`DemuxRole::Playback`]：主播放管线，负责视频硬解（失败自动回退软解）与音频同步输出；
-//! - [`DemuxRole::AiPrefetch`]：AI 预读管线，超前当前 PTS 15–30 秒抽取 16kHz Mono 音轨喂给
-//!   `aoidos-asr-worker`，且无需开启视频解码器以节省显存。
+//! 调用方可以为同一媒体文件分别创建两个只读解复用实例：
+//! - [`DemuxRole::Playback`] 输出 CPU 上的 RGBA8 视频帧与交错 `f32` PCM。
+//! - [`DemuxRole::AiPrefetch`] 仅输出音频，保留源音轨的采样率与声道数。
+//!   调用方可通过 [`AudioPcmChunk::to_asr_pcm_16k_mono`] 转换为 16 kHz 单声道。
 
 use std::path::Path;
 
@@ -12,9 +12,9 @@ use crate::types::{AudioPcmChunk, HwAccelPolicy, MediaError, MediaInfo, Pts, Vid
 /// 双解复用器角色标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DemuxRole {
-    /// 主播放解复用器（视频硬解 + 音频播放 + 内嵌字幕提取）。
+    /// 主播放解复用器，提供视频帧和音频块。
     Playback,
-    /// AI 预读解复用器（仅抽取音频流并重采样为 16kHz Mono `f32` PCM）。
+    /// 供 AI 预读的解复用器，仅提供音频块。
     AiPrefetch,
 }
 
@@ -59,6 +59,7 @@ impl FfmpegDecoder {
     ///
     /// 启用 `native-ffmpeg` feature 时会先核验运行时 FFmpeg 严格为 LGPL 许可，再打开容器；
     /// 未启用该 feature 时返回 [`MediaError::LibraryNotFound`]。
+    /// `policy` 记录调用方的硬件加速偏好。当前 SDK 桥采用软件解码。
     pub fn open(path: &Path, role: DemuxRole, policy: HwAccelPolicy) -> Result<Self, MediaError> {
         #[cfg(feature = "native-ffmpeg")]
         {
@@ -79,7 +80,7 @@ impl FfmpegDecoder {
         }
     }
 
-    /// 返回当前生效的硬解降级策略。
+    /// 返回调用方请求的硬件加速策略。
     #[must_use]
     pub fn hw_accel_policy(&self) -> &HwAccelPolicy {
         &self.policy
