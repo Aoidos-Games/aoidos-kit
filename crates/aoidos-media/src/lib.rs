@@ -157,8 +157,38 @@ mod tests {
     }
 
     #[test]
-    fn sdk_lock_parses_valid_manifest_and_rejects_abi_mismatch_or_macos_x64() {
-        let digest = "a".repeat(64);
+    fn sdk_lock_rejects_ambiguous_tables_and_duplicate_keys() {
+        let root = "sdk_version = \"1.0.0\"\nabi_major = 1";
+        let header = "[media.linux-x64.ffmpeg]";
+        let filename = "filename = \"aoidos-sdk-ffmpeg-linux-x64.tar.gz\"";
+        let digest = format!("sha256 = \"{}\"", "a".repeat(64));
+        let valid = format!("{root}\n{header}\n{filename}\n{digest}");
+        let spaced = "[ media . linux-x64 . ffmpeg ]";
+        assert!(SdkLock::parse(&valid).is_ok());
+        assert_eq!(
+            SdkLock::parse(&valid.replace(header, spaced)).ok(),
+            SdkLock::parse(&valid).ok()
+        );
+        for input in [
+            valid.replace(header, "[[media.linux-x64.ffmpeg]]"),
+            format!("{valid}\n{spaced}"),
+            valid.replace(header, "[\"media\".linux-x64.ffmpeg]"),
+            valid.replace(header, "[media.linux-x64.ffmpeg.extra]"),
+            format!("{root}\nabi_major = 1"),
+            format!("{valid}\n{header}"),
+            format!("{valid}\n{filename}"),
+            format!("{valid}\nsha256 = \"{}\"", "b".repeat(64)),
+        ] {
+            assert!(
+                matches!(SdkLock::parse(&input), Err(MediaError::InvalidSdkLock(_))),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn sdk_lock_keeps_components_separate_and_normalizes_sha256() -> Result<(), MediaError> {
+        let digest = "A".repeat(64);
         let valid = format!(
             r#"
             # aoidos-sdk 锁定清单
@@ -178,10 +208,12 @@ mod tests {
             sha256 = "{digest}"
             "#
         );
-        let lock = match SdkLock::parse(&valid) {
-            Ok(v) => v,
-            Err(err) => panic!("合法 sdk-lock.toml 解析失败：{err}"),
-        };
+        let lock = SdkLock::parse(&valid)?;
+        assert_eq!(
+            lock.artifact_for(SdkTarget::LinuxX64, SdkPackage::Ffmpeg)
+                .map(|a| a.sha256.clone()),
+            Some("a".repeat(64))
+        );
         assert_eq!(lock.sdk_version, "1.0.0");
         assert_eq!(lock.abi_major, SUPPORTED_SDK_ABI_MAJOR);
         assert_eq!(
@@ -212,6 +244,12 @@ mod tests {
             "aoidos-sdk-media-bridge-win-x64.zip"
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn sdk_lock_preserves_abi_and_component_error_variants() {
+        let digest = "a".repeat(64);
         let wrong_abi = "sdk_version = \"0.2.0\"\nabi_major = 2\n";
         assert!(matches!(
             SdkLock::parse(wrong_abi),
@@ -236,8 +274,11 @@ mod tests {
             SdkLock::parse(&unsupported_package),
             Err(MediaError::UnsupportedPackage(_))
         ));
+    }
 
-        // 未知表节中的同名键不得覆盖顶层 sdk_version / abi_major
+    #[test]
+    fn other_sections_cannot_override_sdk_identity() -> Result<(), MediaError> {
+        let digest = "a".repeat(64);
         let with_other_section = format!(
             r#"
             sdk_version = "1.0.0"
@@ -250,14 +291,16 @@ mod tests {
             sha256 = "{digest}"
             "#
         );
-        let parsed = match SdkLock::parse(&with_other_section) {
-            Ok(v) => v,
-            Err(err) => panic!("包含非 media 表节的清单解析失败：{err}"),
-        };
+        let parsed = SdkLock::parse(&with_other_section)?;
         assert_eq!(parsed.sdk_version, "1.0.0");
         assert_eq!(parsed.abi_major, 1);
 
-        // 空 filename 应被拒绝
+        Ok(())
+    }
+
+    #[test]
+    fn sdk_lock_rejects_empty_names_and_legacy_archives() {
+        let digest = "a".repeat(64);
         let empty_filename = format!(
             "sdk_version = \"1.0.0\"\nabi_major = 1\n[media.linux-x64.ffmpeg]\nfilename = \"\"\nsha256 = \"{digest}\"\n"
         );
@@ -282,13 +325,6 @@ mod tests {
             SdkLock::parse(&missing_package),
             Err(MediaError::InvalidSdkLock(_))
         ));
-
-        // 架构匹配校验（明确拒绝 macos-x64）
-        assert_eq!(
-            SdkTarget::from_host_and_arch(HostOs::Macos, "aarch64"),
-            Some(SdkTarget::MacOsArm64)
-        );
-        assert_eq!(SdkTarget::from_host_and_arch(HostOs::Macos, "x86_64"), None);
     }
 
     #[test]
@@ -313,6 +349,13 @@ mod tests {
     #[test]
     fn null_ass_renderer_tracks_canvas_and_returns_empty_slices() {
         let mut renderer = NullAssRenderer::new();
+        assert_eq!(renderer.canvas_size(), None);
+        assert!(!renderer.has_track());
+        assert!(matches!(
+            renderer.load_track(b""),
+            Err(MediaError::SubtitleRenderFailed(_))
+        ));
+        assert!(!renderer.has_track());
         assert!(
             renderer
                 .set_canvas_size(AssCanvasSize {
@@ -322,6 +365,7 @@ mod tests {
                 .is_ok()
         );
         assert!(renderer.load_track(b"[Script Info]\nTitle: demo\n").is_ok());
+        assert!(renderer.has_track());
         let slices = match renderer.render_frame(Pts::from_millis(1_000)) {
             Ok(v) => v,
             Err(err) => panic!("NullAssRenderer 渲染失败：{err}"),
@@ -334,10 +378,26 @@ mod tests {
             }),
             Err(MediaError::UnsupportedFormat(_))
         ));
+        assert_eq!(
+            renderer.canvas_size(),
+            Some(AssCanvasSize {
+                width: 1920,
+                height: 1080
+            })
+        );
     }
 
     #[test]
+    #[cfg(not(all(feature = "native-ffmpeg", feature = "native-libass")))]
     fn native_handles_report_library_not_found_without_native_features() {
+        #[cfg(not(feature = "native-libass"))]
+        assert!(matches!(
+            LibAssRenderer::new(AssCanvasSize {
+                width: 0,
+                height: 1
+            }),
+            Err(MediaError::UnsupportedFormat(_))
+        ));
         #[cfg(not(feature = "native-libass"))]
         assert!(matches!(
             LibAssRenderer::new(AssCanvasSize {

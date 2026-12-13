@@ -227,4 +227,42 @@ mod tests {
         );
         assert_eq!(cache_dir_for("freebsd", "aoidos-echo", lookup), None);
     }
+
+    #[test]
+    fn rejects_missing_relative_and_unsupported_directory_bases() {
+        let missing = |_name: &str| None;
+        assert_eq!(config_dir_for("linux", "app", missing), None);
+        assert_eq!(data_dir_for("windows", "app", missing), None);
+        assert_eq!(cache_dir_for("macos", "app", missing), None);
+
+        let relative = |name: &str| match name {
+            "XDG_CONFIG_HOME" | "XDG_DATA_HOME" | "XDG_CACHE_HOME" | "HOME" => {
+                Some(PathBuf::from("relative/base"))
+            }
+            _ => None,
+        };
+        assert_eq!(config_dir_for("linux", "app", relative), None);
+        assert_eq!(data_dir_for("linux", "app", relative), None);
+        assert_eq!(cache_dir_for("linux", "app", relative), None);
+        assert_eq!(config_dir_for("plan9", "app", relative), None);
+        assert_eq!(data_dir_for("plan9", "app", relative), None);
+        assert_eq!(cache_dir_for("plan9", "app", relative), None);
+    }
+
+    #[test]
+    fn windows_config_and_cache_require_their_specific_variables() {
+        let only_local = |name: &str| match name {
+            "LOCALAPPDATA" => Some(absolute_fixture("local-only")),
+            _ => None,
+        };
+        assert_eq!(config_dir_for("windows", "app", only_local), None);
+        assert_eq!(
+            data_dir_for("windows", "app", only_local),
+            Some(absolute_fixture("local-only").join("app"))
+        );
+        assert_eq!(
+            cache_dir_for("windows", "app", only_local),
+            Some(absolute_fixture("local-only").join("app").join("Cache"))
+        );
+    }
 }

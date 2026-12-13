@@ -1,6 +1,6 @@
 # 004 — `aoidos-platform` 扩充与可复用 `aoidos-xtask` 抽离
 
-- 状态：`in-progress`
+- 状态：`done`
 - 依赖：[001](001-workspace-and-l1-migration.md)、[002](002-ci-and-xtask-tooling.md)
 
 ## 目标与范围
@@ -17,8 +17,8 @@
 | 环境或命令 | 预期 | 实际结果 |
 | --- | --- | --- |
 | `cargo quality`（Linux x86_64，Rust `1.100.0`） | 退出码 0 | 通过（`aoidos-foundation` 1、`aoidos-platform` 19 + `--all-features` 23、`aoidos-xtask` 10） |
-| PR CI 5 项检查 | 全部通过 | 待推送后验证 |
+| PR CI 5 项检查 | 全部通过 | 已随 PR #3/#5 合入，未在本页留存逐项回执 |
 
 ## 结果与剩余项
 
-本地 `cargo quality` 与全 feature 单测已全部通过，待推送 PR 通过三平台 CI 与 Miri 验收。
+本地 `cargo quality` 与全 feature 单测已全部通过，[任务索引](../task-index.md)记录 PR #3/#5 已合入。

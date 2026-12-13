@@ -14,7 +14,6 @@ MODULES = {
     "aoidos-xtask": "xtask",
     "xtask": "xtask",
 }
-FEATURE_PACKAGES = {"aoidos-platform", "aoidos-xtask"}
 TEST_PLAN = re.compile(
     r"changed_files=([0-9]+)\n"
     r"full_scope=(true|false)\n"
@@ -85,7 +84,7 @@ def emit(**values):
 
 def plan(module, roots):
     if not roots or module.split() != sorted({MODULES[root] for root in roots}):
-        return "", "", "true"
+        return "", "true"
 
     output = subprocess.check_output(
         ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test-plan", "--base", "HEAD^1"],
@@ -93,9 +92,8 @@ def plan(module, roots):
         encoding="utf-8",
     )
     packages = plan_packages(output, roots)
-    features = sorted(FEATURE_PACKAGES.intersection(packages))
     # 目前可收缩的包均为 Miri 验证的库或定义 Miri 入口的 xtask。
-    return " ".join(packages), " ".join(features), "true"
+    return " ".join(packages), "true"
 
 
 def main():
@@ -111,15 +109,15 @@ def main():
 
         module = os.environ.get("KIT_SCOPE_MODULE", "")
         roots = os.environ.get("KIT_SCOPE_ROOTS", "").split()
-        packages, features, miri = plan(module, roots)
+        packages, miri = plan(module, roots)
     except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         print(f"无法可靠缩小 CI 范围，使用全工作区：{error}")
         if args.phase == "paths":
             emit(module="", roots="")
             return
-        packages, features, miri = "", "", "true"
+        packages, miri = "", "true"
 
-    emit(packages=packages, features=features, miri=miri)
+    emit(packages=packages, miri=miri)
     summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
     with summary.open("a", encoding="utf-8") as output:
         output.write(f"Kit CI 范围：**{module if packages else '全工作区'}**\n")

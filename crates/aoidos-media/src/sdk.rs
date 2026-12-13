@@ -1,6 +1,6 @@
 //! `aoidos-sdk` 版本锁定（`sdk-lock.toml`）解析、ABI 校验与原生动态库定位。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use aoidos_platform::host::HostOs;
@@ -139,6 +139,8 @@ pub struct SdkLock {
 impl SdkLock {
     /// 解析并校验 `sdk-lock.toml` 文本内容（零外部 TOML crate 依赖）。
     ///
+    /// 仅支持裸键、点分裸键表头与单行赋值。拒绝数组表、重复表和重复键。
+    ///
     /// 预期格式示例：
     /// ```toml
     /// sdk_version = "1.0.0"
@@ -163,6 +165,7 @@ impl SdkLock {
         let mut sdk_version: Option<String> = None;
         let mut abi_major: Option<u32> = None;
         let mut section = Section::Root;
+        let mut names = LockNames::default();
         let mut raw_entries: BTreeMap<(SdkTarget, SdkPackage), (Option<String>, Option<String>)> =
             BTreeMap::new();
 
@@ -173,21 +176,24 @@ impl SdkLock {
                 continue;
             }
 
-            if line.starts_with('[') && line.ends_with(']') {
-                let header = line[1..line.len() - 1].trim();
-                if let Some(target_str) = header.strip_prefix("media.") {
-                    let mut parts = target_str.splitn(2, '.');
-                    let target = SdkTarget::parse(parts.next().unwrap_or_default())?;
-                    let package = SdkPackage::parse(parts.next().ok_or_else(|| {
-                        MediaError::InvalidSdkLock(format!(
-                            "第 {line_no} 行 [media.{target_str}] 缺少组件包名"
-                        ))
-                    })?)?;
-                    section = Section::Media(target, package);
-                    raw_entries.entry((target, package)).or_insert((None, None));
+            if line.starts_with('[') {
+                names.enter_table(line, line_no)?;
+                let mut parts = names.table.iter().copied();
+                section = if parts.next() == Some("media") {
+                    let (Some(target), Some(package), None) =
+                        (parts.next(), parts.next(), parts.next())
+                    else {
+                        return Err(MediaError::InvalidSdkLock(format!(
+                            "第 {line_no} 行 media 表头必须为 [media.<target>.<package>]"
+                        )));
+                    };
+                    let target = SdkTarget::parse(target)?;
+                    let package = SdkPackage::parse(package)?;
+                    raw_entries.entry((target, package)).or_default();
+                    Section::Media(target, package)
                 } else {
-                    section = Section::Other;
-                }
+                    Section::Other
+                };
                 continue;
             }
 
@@ -198,6 +204,12 @@ impl SdkLock {
             };
             let key = key_raw.trim();
             let val = val_raw.trim();
+            if !is_bare_key(key) || (matches!(section, Section::Root) && key == "media") {
+                return Err(MediaError::InvalidSdkLock(format!(
+                    "第 {line_no} 行键格式无效：{key}"
+                )));
+            }
+            names.insert_key(key, line_no)?;
 
             match (section, key) {
                 (Section::Root, "sdk_version") => {
@@ -374,6 +386,67 @@ impl SdkRuntimeLayout {
     }
 }
 
+// 表的父路径可在子表之后显式声明，但不能再作为标量键赋值。
+#[derive(Default)]
+struct LockNames<'a> {
+    table: Vec<&'a str>,
+    tables: BTreeSet<Vec<&'a str>>,
+    keys: BTreeSet<Vec<&'a str>>,
+}
+
+impl<'a> LockNames<'a> {
+    fn enter_table(&mut self, line: &'a str, line_no: usize) -> Result<(), MediaError> {
+        let parts = line
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .map(|s| s.split('.').map(str::trim).collect::<Vec<_>>())
+            .filter(|parts| parts.iter().all(|part| is_bare_key(part)))
+            .ok_or_else(|| MediaError::InvalidSdkLock(format!("第 {line_no} 行表头格式无效")))?;
+        if (1..=parts.len()).any(|end| self.keys.contains(&parts[..end])) {
+            return Err(MediaError::InvalidSdkLock(format!(
+                "第 {line_no} 行表与已有键冲突：{line}"
+            )));
+        }
+        if !self.tables.insert(parts.clone()) {
+            return Err(MediaError::InvalidSdkLock(format!(
+                "第 {line_no} 行重复定义表 {line}"
+            )));
+        }
+        self.table = parts;
+        Ok(())
+    }
+
+    fn insert_key(&mut self, key: &'a str, line_no: usize) -> Result<(), MediaError> {
+        let mut path = self.table.clone();
+        path.push(key);
+        // 字典序下第一个不小于 path 的表即可判断是否有同名表或子表。
+        if self
+            .tables
+            .range(path.clone()..)
+            .next()
+            .is_some_and(|table| table.starts_with(&path))
+        {
+            return Err(MediaError::InvalidSdkLock(format!(
+                "第 {line_no} 行键与已有表冲突：{key}"
+            )));
+        }
+        if !self.keys.insert(path) {
+            return Err(MediaError::InvalidSdkLock(format!(
+                "第 {line_no} 行重复定义键 {key}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+// 锁文件只支持裸键，避免引号、转义或点分赋值改变表和键的身份。
+fn is_bare_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 fn strip_toml_comment(line: &str) -> &str {
     let mut in_quotes = false;
     for (idx, ch) in line.char_indices() {
@@ -387,11 +460,15 @@ fn strip_toml_comment(line: &str) -> &str {
 }
 
 fn parse_toml_string(raw: &str, line_no: usize) -> Result<String, MediaError> {
-    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
-        Ok(raw[1..raw.len() - 1].to_owned())
-    } else {
-        Err(MediaError::InvalidSdkLock(format!(
-            "第 {line_no} 行需要双引号字符串值"
-        )))
-    }
+    raw.strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .filter(|value| !value.contains(['"', '\\']) && !value.chars().any(char::is_control))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            MediaError::InvalidSdkLock(format!("第 {line_no} 行需要单个不含转义的双引号字符串值"))
+        })
 }
+
+#[cfg(test)]
+#[path = "sdk/tests.rs"]
+mod tests;

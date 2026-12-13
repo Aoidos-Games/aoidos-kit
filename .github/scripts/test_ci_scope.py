@@ -19,7 +19,7 @@ class ScopeTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(classify(["crates/aoidos-media/src/ass.rs", path]), ("", []))
 
-    def test_shared_planner_selects_packages_features_and_miri(self):
+    def test_shared_planner_selects_packages_and_miri(self):
         output = (
             "changed_files=1\nfull_scope=false\ndocs_only=false\nhooks=false\n"
             "packages=aoidos-media,aoidos-platform,aoidos-xtask,xtask\n"
@@ -27,7 +27,7 @@ class ScopeTests(unittest.TestCase):
         with patch("ci_scope.subprocess.check_output", return_value=output) as cargo:
             self.assertEqual(
                 plan("platform", ["aoidos-platform"]),
-                ("aoidos-media aoidos-platform aoidos-xtask xtask", "aoidos-platform aoidos-xtask", "true"),
+                ("aoidos-media aoidos-platform aoidos-xtask xtask", "true"),
             )
             cargo.assert_called_once_with(
                 ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test-plan", "--base", "HEAD^1"],
@@ -36,7 +36,7 @@ class ScopeTests(unittest.TestCase):
             )
         output = "changed_files=1\nfull_scope=false\ndocs_only=false\nhooks=true\npackages=xtask\n"
         with patch("ci_scope.subprocess.check_output", return_value=output):
-            self.assertEqual(plan("xtask", ["xtask"]), ("xtask", "", "true"))
+            self.assertEqual(plan("xtask", ["xtask"]), ("xtask", "true"))
 
     def test_unrecognized_or_incomplete_plan_never_returns_partial_scope(self):
         header = "changed_files=1\nfull_scope=false\ndocs_only=false\nhooks=false\n"
@@ -57,7 +57,7 @@ class ScopeTests(unittest.TestCase):
                 output = header.format(full, docs) + "packages=aoidos-platform\n"
                 self.assertEqual(plan_packages(output, ["aoidos-platform"]), [])
         with patch("ci_scope.subprocess.check_output") as cargo:
-            self.assertEqual(plan("", []), ("", "", "true"))
+            self.assertEqual(plan("", []), ("", "true"))
             cargo.assert_not_called()
 
     def test_rename_keeps_old_path_across_shallow_pr_merge(self):
@@ -96,7 +96,7 @@ class ScopeTests(unittest.TestCase):
             finally:
                 os.chdir(original)
 
-    def test_optional_features_use_a_separate_cargo_process_per_package(self):
+    def test_optional_features_use_the_shared_planner(self):
         script = Path(__file__).with_name("check-workspace.sh")
         with tempfile.TemporaryDirectory() as directory:
             cargo = Path(directory, "cargo")
@@ -106,15 +106,13 @@ class ScopeTests(unittest.TestCase):
                 "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}",
                 "KIT_FULL_QUALITY": "false",
                 "KIT_TEST_PACKAGES": "aoidos-platform aoidos-xtask",
-                "KIT_TEST_FEATURES": "aoidos-platform aoidos-xtask",
             }
             output = subprocess.check_output(["bash", str(script), "test"], env=env, text=True)
             self.assertEqual(
                 output.splitlines(),
                 [
                     "test --locked -p aoidos-platform -p aoidos-xtask",
-                    "test --locked -p aoidos-platform --all-features",
-                    "test --locked -p aoidos-xtask --all-features",
+                    "run --locked --quiet -p xtask -- test-features aoidos-platform aoidos-xtask",
                 ],
             )
 

@@ -38,7 +38,6 @@ jobs:
     timeout-minutes: 10
     outputs:
       packages: ${{ steps.plan.outputs.packages }}
-      features: ${{ steps.plan.outputs.features }}
       miri: ${{ steps.plan.outputs.miri }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,7 +135,6 @@ jobs:
         env:
           KIT_FULL_QUALITY: ${{ inputs.full-quality }}
           KIT_TEST_PACKAGES: ${{ needs.scope.outputs.packages }}
-          KIT_TEST_FEATURES: ${{ needs.scope.outputs.features }}
         run: bash .github/scripts/check-workspace.sh test
 
       - if: success() && github.ref == 'refs/heads/main'
@@ -164,3 +162,47 @@ jobs:
       - name: Run Miri on pure Rust workspace crates
         shell: bash
         run: cargo ub-check
+
+  native-media:
+    needs: scope
+    if: ${{ !cancelled() && (!needs.scope.outputs.packages || contains(needs.scope.outputs.packages, 'aoidos-media')) }}
+    name: Native media regression (macOS arm64)
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/project-toolchain
+
+      - name: Fetch SDK v1.0.0 fixtures
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Aoidos-Games/aoidos-sdk
+          ref: b2fa0e5184f52c59ce43057269cc22ff520ea9ee
+          sparse-checkout: media-bridge/tests/fixtures
+          path: target/sdk-source
+          persist-credentials: false
+
+      - name: Verify SDK archives and run native tests
+        shell: bash
+        env:
+          AOIDOS_AV1_FIXTURE_DIR: ${{ github.workspace }}/target/sdk-source/media-bridge/tests/fixtures
+          AOIDOS_SDK_DIR: ${{ runner.temp }}/media-sdk
+        run: |
+          mkdir -p "$AOIDOS_SDK_DIR"
+          (
+            cd "$RUNNER_TEMP"
+            checksums="$GITHUB_WORKSPACE/.github/scripts/media-macos-arm64.sha256"
+            while read -r _ archive; do
+              curl --fail --location --retry 3 --output "$archive" \
+                "https://github.com/Aoidos-Games/aoidos-sdk/releases/download/v1.0.0/$archive"
+            done < "$checksums"
+            shasum -a 256 -c "$checksums"
+            while read -r _ archive; do
+              tar -xzf "$archive" --strip-components=1 -C "$AOIDOS_SDK_DIR"
+            done < "$checksums"
+          )
+          export RUSTFLAGS="-C link-arg=-Wl,-rpath,$AOIDOS_SDK_DIR/lib"
+          cargo test --locked -p aoidos-media --all-features -- --include-ignored

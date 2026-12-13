@@ -238,3 +238,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, not(miri), any(unix, windows)))]
+#[path = "process/tests.rs"]
+mod more_tests;

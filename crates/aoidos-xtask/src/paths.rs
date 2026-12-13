@@ -16,7 +16,10 @@ pub fn normalize_path(path: &Path) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !normalized.pop() && !path.is_absolute() {
+                // 仅普通文件名可以抵消 ..，不能弹出上一个 .. 或 Windows 盘符。
+                if normalized.file_name().is_some() {
+                    normalized.pop();
+                } else if !normalized.has_root() {
                     normalized.push(component.as_os_str());
                 }
             }
@@ -140,6 +143,10 @@ mod tests {
         assert_eq!(
             normalize_path(Path::new("../crates/./xtask")),
             Path::new("../crates/xtask")
+        );
+        assert_eq!(
+            normalize_path(Path::new("../../crates/./xtask")),
+            Path::new("../../crates/xtask")
         );
     }
 }

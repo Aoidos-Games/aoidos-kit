@@ -398,9 +398,8 @@ fn validate_application(application: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]
-mod tests {
+mod validation_tests {
     use super::*;
-
     #[test]
     fn rejects_invalid_application_identifiers() {
         for invalid in ["", "../bad", "bad name", "a/b"] {
@@ -408,5 +407,156 @@ mod tests {
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         }
         assert!(validate_application("aoidos-echo_worker1").is_ok());
+    }
+}
+
+#[cfg(all(test, not(miri)))]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn new_scratch() -> Scratch {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "aoidos-platform-crash-test-{}-{serial}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Scratch(dir),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create scratch dir: {error}"),
+            }
+        }
+    }
+
+    #[test]
+    fn install_rejects_invalid_identifier_and_uncreatable_directory() {
+        for invalid in ["", "../bad", "bad name", "a/b"] {
+            let error = install_crash_handler("", invalid)
+                .expect_err("invalid app name must fail during installation");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        }
+
+        let scratch = new_scratch();
+        let file = scratch.0.join("not-a-directory");
+        std::fs::write(&file, b"file").expect("create non-directory parent");
+        let error = install_crash_handler(file.to_str().expect("UTF-8 temp path"), "valid-app")
+            .expect_err("a file cannot be used as the log directory");
+        assert!(matches!(
+            error.kind(),
+            std::io::ErrorKind::NotADirectory | std::io::ErrorKind::AlreadyExists
+        ));
+    }
+
+    #[cfg(windows)]
+    fn exercise_windows_filter() {
+        // 仅在独立子进程取回已安装的过滤器，避免触发系统崩溃对话框。
+        // SAFETY: Windows 允许传入空过滤器，返回先前注册的函数指针。
+        let installed = unsafe { SetUnhandledExceptionFilter(None) }.expect("registered filter");
+        let expected: unsafe extern "system" fn(*const ExceptionPointers) -> i32 =
+            windows_exception_handler;
+        assert!(std::ptr::fn_addr_eq(installed, expected));
+        let record = ExceptionRecord {
+            code: 0xE042_ABCD,
+            flags: 0,
+            record: std::ptr::null(),
+            address: std::ptr::null(),
+            parameter_count: 0,
+            information: [0; 15],
+        };
+        let pointers = ExceptionPointers {
+            record: &record,
+            context: std::ptr::null(),
+        };
+        // SAFETY: 只调用本模块的过滤器。记录在调用期间有效，过滤器不读取线程上下文。
+        let disposition = unsafe { windows_exception_handler(&pointers) };
+        assert_eq!(disposition, 0, "保留 Windows 默认异常处置");
+    }
+
+    #[test]
+    fn installs_and_publishes_crash_log() {
+        // 安装会改写进程级信号处理器，只有子进程实际安装。
+        if let Ok(log_dir) = std::env::var("AOIDOS_CRASH_TEST_LOG_DIR") {
+            assert_eq!(crash_log_path(), None);
+            let path = install_crash_handler(&log_dir, "child-app").expect("install handler");
+            assert_eq!(crash_log_path().as_ref(), Some(&path));
+            assert!(path.is_file());
+            #[cfg(windows)]
+            exercise_windows_filter();
+            #[cfg(unix)]
+            if std::env::var_os("AOIDOS_CRASH_TEST_ABORT").is_some() {
+                std::process::abort();
+            }
+            return;
+        }
+
+        let scratch = new_scratch();
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        child
+            .args([
+                "--exact",
+                "crash::tests::installs_and_publishes_crash_log",
+                "--nocapture",
+            ])
+            .env("AOIDOS_CRASH_TEST_LOG_DIR", &scratch.0)
+            .env_remove("AOIDOS_CRASH_TEST_ABORT");
+        let process = child
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run installation test");
+        #[cfg(windows)]
+        let pid = process.id();
+        let installed = process.wait_with_output().expect("wait for installation");
+        assert!(installed.status.success(), "{installed:?}");
+        assert_eq!(std::fs::read_dir(&scratch.0).expect("list logs").count(), 1);
+
+        #[cfg(windows)]
+        {
+            let path = scratch.0.join(format!("child-app-crash-{pid}.log"));
+            let header = format!("child-app crash: Windows SEH code=0xE042ABCD pid={pid}");
+            let contents = std::fs::read_to_string(&path).expect("read SEH log");
+            assert_eq!(contents, format!("{header}\n"));
+            let stderr = String::from_utf8_lossy(&installed.stderr);
+            assert!(
+                stderr.contains(&format!("{header} log={}", path.display())),
+                "{stderr}"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            use std::process::Stdio;
+
+            let process = child
+                .env("AOIDOS_CRASH_TEST_ABORT", "1")
+                .stderr(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("run abort test");
+            let pid = process.id();
+            let aborted = process.wait_with_output().expect("wait for abort");
+            assert_eq!(aborted.status.signal(), Some(libc::SIGABRT));
+            let path = scratch.0.join(format!("child-app-crash-{pid}.log"));
+            let contents = std::fs::read_to_string(&path).expect("read crash log");
+            let header = format!("child-app crash: SIGABRT pid={pid}");
+            assert!(contents.contains(&header));
+            assert!(contents.contains("backtrace(unsymbolized):"));
+            let stderr = String::from_utf8_lossy(&aborted.stderr);
+            assert!(stderr.contains(&header));
+            assert!(stderr.contains(path.to_str().expect("UTF-8 crash path")));
+        }
     }
 }

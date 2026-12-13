@@ -168,6 +168,9 @@ pub struct SubtitleStreamInfo {
 }
 
 /// 容器探测后的媒体总览信息。
+///
+/// SDK ABI 1 仅返回最多一条视频流和一条音频流的基础元数据，不提供字幕流详情、
+/// 语言标签或多轨列表；原生 FFmpeg 后端会将这两条流映射到对应向量，字幕列表为空。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MediaInfo {
     pub duration: Option<Duration>,
@@ -356,3 +359,7 @@ impl From<io::Error> for MediaError {
         Self::Io(value)
     }
 }
+
+#[cfg(test)]
+#[path = "types/tests.rs"]
+mod tests;

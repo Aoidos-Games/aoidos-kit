@@ -387,3 +387,7 @@ mod tests {
         assert!(error.contains("严格更低的等级"), "实际错误：{error}");
     }
 }
+
+#[cfg(test)]
+#[path = "layering/tests.rs"]
+mod fixture_tests;

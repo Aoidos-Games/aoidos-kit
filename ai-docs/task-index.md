@@ -29,3 +29,5 @@
 | 005 | [`aoidos-media` 纯 C FFI 隔离与安全媒体封装](task/005-aoidos-media-ffi-boundary.md) | `implemented` | 004 | 新增 L2 `aoidos-media`（安全领域类型、`sdk-lock.toml` 解析、16kHz Mono PCM 重采样、`AssRenderer`、`MediaDecoder` 与可选 `native-ffmpeg`/`native-libass` 极薄 `extern "C"` 隔离层，零 `cxx`），通过 `cargo quality` |
 | 006 | [平台并发与媒体缓冲复用](task/006-platform-concurrency-and-media-buffers.md) | `done` | 004、005 | 安装与下载共用系统文件锁，统一进程超时边界，PCM 支持所有权转移 |
 | 007 | [`aoidos-media` 对接 SDK v1.0.0 组件发布](task/007-aoidos-media-sdk-v1-upgrade.md) | `implemented` | 005 | 组件化 `sdk-lock.toml`、运行时前缀与归档名校验，补齐时间线、独立片尾与 `libass` 原生回归，同步媒体架构文档与 Windows DLL 映射 |
+| 008 | [锁文件校验与工作区验证](task/008-workspace-health.md) | `implemented` | 006、007 | SDK 锁文件拒绝歧义输入，验证目标由 Cargo 派生，新增原生媒体 CI、崩溃日志和原子替换回归 |
+| 009 | [工程命令行为与工作区覆盖率](task/009-xtask-behavior-coverage.md) | `done` | 008 | 验证工具调度、失败恢复、Git hook 与变更范围，默认工作区行覆盖率超过 85% |

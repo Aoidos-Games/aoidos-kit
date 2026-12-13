@@ -12,7 +12,7 @@
 
 - 使用强类型 newtype 与结构化错误枚举表达跨平台不变量（如 `PortablePath`、`ContainmentError`），公开错误文案不得包含特定上层产品术语（例如不出现 `"package"`、`"historia"`、`"echo"` 等业务词）。
 - **公开错误边界不泄漏第三方类型**：跨 crate 公开错误枚举不得直接暴露第三方库错误类型。
-- Workspace 根级统一配置 `unsafe_code = "forbid"`、`warnings = "deny"`、`clippy::expect_used = "deny"`、`clippy::unwrap_used = "deny"`，成员 crate 通过 `[lints] workspace = true` 继承。
+- Workspace 根级统一配置 `unsafe_code = "forbid"`、`warnings = "deny"`、`clippy::expect_used = "deny"`、`clippy::unwrap_used = "deny"`，成员默认通过 `[lints] workspace = true` 继承。已有两个成员在清单中显式保留其余检查并设 `unsafe_code = "deny"`，仅允许以下可选原生模块局部放行：`aoidos-platform` 的 `crash`、`file_publication`，以及 `aoidos-media` 的 `ffi::ffmpeg`、`ffi::libass`。
 - 优先纯内存可注入接口（如 `config_dir_for` / `data_dir_for`），使单测可脱离宿主环境并兼容 Miri。
 
 ## 生命周期与兼容清理

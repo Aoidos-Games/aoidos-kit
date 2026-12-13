@@ -192,6 +192,20 @@ fn plan_with_package_paths(
         })
         .collect();
 
+    // Cargo target 入口可以通过 `path = "../../.githooks/hooks.rs"` 等方式位于包目录之外。
+    // 这些文件仍属于声明它们的 workspace 包，按规范化后的 target 源路径精确归属。
+    let mut target_files: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for package in &metadata.packages {
+        for target in &package.targets {
+            if let Ok(relative) = normalize_path(target).strip_prefix(root) {
+                target_files
+                    .entry(display_portable_path(relative))
+                    .or_default()
+                    .push(&package.name);
+            }
+        }
+    }
+
     let member_dirs: BTreeMap<_, _> = metadata
         .packages
         .iter()
@@ -222,6 +236,10 @@ fn plan_with_package_paths(
         }
         plan.docs_only = false;
 
+        let owners = target_files.get(changed_path);
+        if let Some(names) = owners {
+            direct_packages.extend(names.iter().copied());
+        }
         if changed_path.starts_with(".githooks/") {
             plan.hooks = true;
             continue;
@@ -245,7 +263,7 @@ fn plan_with_package_paths(
                 plan.hooks = true;
             }
             direct_packages.push_back(*name);
-        } else {
+        } else if owners.is_none() {
             plan.full_scope = true;
         }
     }
@@ -315,6 +333,20 @@ mod tests {
     }
 
     #[test]
+    fn shared_entry_selects_all_owners_and_dependents() {
+        let mut metadata = sample_metadata();
+        for index in [0, 2] {
+            metadata.packages[index]
+                .targets
+                .push(PathBuf::from("/repo/shared/main.rs"));
+        }
+        let plan = plan_for_paths(&["shared/main.rs".into()], &metadata, Path::new("/repo"));
+        assert!(!plan.full_scope);
+        assert_eq!(plan.packages.len(), 3);
+        assert!(!plan.hooks);
+    }
+
+    #[test]
     fn docs_only_change_skips_rust_tests() {
         let plan = plan_for_paths(
             &["README.md".to_owned(), "ai-docs/task-index.md".to_owned()],
@@ -377,3 +409,7 @@ mod tests {
         assert_eq!(plan.packages.len(), 3);
     }
 }
+
+#[cfg(all(test, not(miri)))]
+#[path = "test_scope/tests.rs"]
+mod fixture_tests;

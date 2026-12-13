@@ -5,7 +5,7 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # glam 须与下游 Bevy 0.20.1（bevy_math）解析的 0.33.x 严格对齐，随引擎升级统一调整。
+      # glam 须与下游 Bevy（bevy_math）解析的版本 严格对齐，随引擎升级统一调整。
       - dependency-name: "glam"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
 

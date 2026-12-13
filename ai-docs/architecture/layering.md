@@ -7,9 +7,9 @@
 | 工作区 crate | 等级 | 职责 | 外部依赖 |
 | --- | --- | --- | --- |
 | `aoidos-platform` | L1 平台基础 | 可移植相对路径、目录包含边界、换行规范化、系统标准目录、原子写入、超时进程树与可选 OS 原语 | 无（默认纯标准库；可选原生 feature） |
-| `aoidos-foundation` | L1 空间基础 | 右手米制世界坐标、向量、四元数旋转与基础轴对齐包围盒几何（后续按需扩展 ID、诊断与序列化基础约定） | `glam = "=0.33.12"` |
+| `aoidos-foundation` | L1 空间基础 | 右手米制世界坐标、向量、四元数旋转与基础轴对齐包围盒几何（后续按需扩展 ID、诊断与序列化基础约定） | [`glam`](../standards/dependencies.md) |
 | `aoidos-media` | L2 媒体适配 | 安全媒体类型、组件化 SDK 锁定、PCM 重采样、ASS 光栅化与 FFmpeg 解码抽象 | 默认仅 `aoidos-platform`；可选原生 feature 对接 `aoidos-sdk` 组件 |
-| `aoidos-xtask` | L2 工程调度 | 跨仓库可复用的分层检查、Miri、覆盖率、增量验证与 Git hooks 内核 | 仅依赖 `aoidos-platform` |
+| `aoidos-xtask` | L2 工程调度 | 跨仓库可复用的分层检查、Miri、覆盖率、增量验证与 Git hooks 内核 | `aoidos-platform`、`serde_json`、可选 `sha2` |
 
 `aoidos-platform` 与 `aoidos-foundation` 最初在 `aoidos-historia` 中以独立元数据、零上层耦合的 L1 crate 形式孵化，现已迁入 `aoidos-kit` 作为组织级共享工作区的首批成员。`aoidos-media` 作为 L2 适配层承接原生媒体运行时，具体契约见[媒体适配](media.md)。
 

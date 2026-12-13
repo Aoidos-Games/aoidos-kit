@@ -398,4 +398,30 @@ mod tests {
         remove_dir_all_if_exists(&dir).expect("remove missing dir is noop");
         assert!(!dir.exists());
     }
+
+    #[test]
+    fn cleans_temporary_file_when_replace_rename_fails() {
+        let scratch = new_scratch();
+        let target = scratch.0.join("state.json");
+        fs::create_dir(&target).expect("create directory at target path");
+        let marker = target.join("keep.txt");
+        fs::write(&marker, b"original target contents").expect("write target contents");
+
+        write_atomic_replace(&target, b"replacement")
+            .expect_err("renaming a file over a directory must fail");
+
+        assert_eq!(
+            fs::read(&marker).expect("read original contents"),
+            b"original target contents"
+        );
+        let entries = fs::read_dir(&scratch.0)
+            .expect("list scratch directory")
+            .map(|entry| entry.expect("read directory entry").path())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            entries,
+            [target],
+            "temporary file left after rename failure"
+        );
+    }
 }

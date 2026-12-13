@@ -17,5 +17,14 @@ CI 复用[Cargo 工具链](toolchain.md)。[project-toolchain](../../.github/act
 - CI 从当前合并提交的第一父提交比较到合并结果，并把重命名按删除和新增处理。按 `foundation`、`media`、`platform`、`xtask` 聚合触及的模块，再复用 `cargo test-plan --base HEAD^1` 计算 Cargo 反向依赖闭包，并确认结果包含全部直接改动的包。混合模块的包并集合并到同一个三平台矩阵，实际范围写入 CI 摘要。
 - 根清单、crate 清单、锁文件、工作流等公共文件、无法识别的路径，以及无法可靠核对的 Git 基线或测试计划触发全工作区检查。例如，`aoidos-platform` 改动会验证 `aoidos-media`、`aoidos-xtask` 与 `xtask`，`aoidos-foundation` 改动只测试自身。
 - 格式、分层与依赖审计继续检查工作区。Clippy 和常规测试可按包收缩，仅在波及 `xtask` 时检查 Git hook 构建。改动涉及库 crate 或定义诊断入口的 `xtask` 二进制时，运行现有 `cargo ub-check`。
-- `aoidos-platform` 与 `aoidos-xtask` 分别在独立的 Cargo 进程中执行 `--all-features` 测试，保留各自依赖的默认 feature 组合。
-- 常规媒体测试使用默认 feature 和 Rust 测试替身。正式 SDK 的原生测试仍需显式启用 `native-ffmpeg` / `native-libass`，按[媒体运行时契约](../architecture/media.md)组装 v1.0.0 组件前缀并配置样片与动态库搜索路径。
+- CI 和 `cargo quality` 共用 `xtask test-features`。按 Cargo 元数据对选中且声明非默认 feature 的包逐个执行 `--all-features`，保留依赖默认配置。唯一例外是需要 SDK 的 `aoidos-media`。
+
+## 原生媒体验证
+
+全工作区检查和影响 `aoidos-media` 的 PR 在 macOS arm64 运行 `native-media`。作业从 SDK v1.0.0 固定提交检出样片，按[锁定摘要](../../.github/scripts/media-macos-arm64.sha256)校验六个发布归档后合并前缀，按[运行时契约](../architecture/media.md)设置样片目录和链接路径。摘要不符、缺库或行为断言失败都会使作业失败。升级 SDK 时同步更新工作流中的版本、样片提交和摘要。
+
+本地设置 `AOIDOS_SDK_DIR` 与 `AOIDOS_AV1_FIXTURE_DIR` 后可在 macOS 复验：
+
+```sh
+RUSTFLAGS="-C link-arg=-Wl,-rpath,$AOIDOS_SDK_DIR/lib" cargo test --locked -p aoidos-media --all-features -- --include-ignored
+```

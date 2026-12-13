@@ -83,6 +83,18 @@ impl CargoTool {
         .arg(self.crate_name);
         command::timed(&mut cmd, INSTALL_TIMEOUT)?;
 
+        let staged_binary = staging
+            .path()
+            .join("bin")
+            .join(executable_name(self.binary_name));
+        if !staged_binary.is_file() {
+            return Err(format!(
+                "工具安装成功但未生成可执行文件：{}",
+                staged_binary.display()
+            )
+            .into());
+        }
+
         aoidos_platform::remove_dir_all_if_exists(&dir)?;
         fs::rename(staging.path(), &dir)?;
         Ok(binary)
