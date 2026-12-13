@@ -18,4 +18,4 @@ CI 复用[Cargo 工具链](toolchain.md)。[project-toolchain](../../.github/act
 - 根清单、crate 清单、锁文件、工作流等公共文件、无法识别的路径，以及无法可靠核对的 Git 基线或测试计划触发全工作区检查。例如，`aoidos-platform` 改动会验证 `aoidos-media`、`aoidos-xtask` 与 `xtask`，`aoidos-foundation` 改动只测试自身。
 - 格式、分层与依赖审计继续检查工作区。Clippy 和常规测试可按包收缩，仅在波及 `xtask` 时检查 Git hook 构建。改动涉及库 crate 或定义诊断入口的 `xtask` 二进制时，运行现有 `cargo ub-check`。
 - `aoidos-platform` 与 `aoidos-xtask` 分别在独立的 Cargo 进程中执行 `--all-features` 测试，保留各自依赖的默认 feature 组合。
-- 常规媒体测试使用默认 feature 和 Rust 测试替身。正式 SDK 的原生 FFmpeg/AV1 测试仍需显式启用并配置 SDK 产物。
+- 常规媒体测试使用默认 feature 和 Rust 测试替身。正式 SDK 的原生测试仍需显式启用 `native-ffmpeg` / `native-libass`，按[媒体运行时契约](../architecture/media.md)组装 v1.0.0 组件前缀并配置样片与动态库搜索路径。

@@ -9,9 +9,9 @@ description = "Aoidos 组织级媒体抽象与 FFmpeg (LGPL) / libass (ISC) 纯 
 
 [features]
 default = []
-# 链接 aoidos-sdk 预编译的精简 LGPL FFmpeg 动态库（libavformat/libavcodec/libavutil/libswresample）
+# 链接 aoidos-sdk v1.0.0 起 ffmpeg 与 media-bridge 组件组装的精简 LGPL 媒体运行时
 native-ffmpeg = []
-# 链接 aoidos-sdk 预编译的 ISC libass 动态库
+# 链接 aoidos-sdk v1.0.0 起 libass 及其文本栈依赖组件
 native-libass = []
 
 [dependencies]

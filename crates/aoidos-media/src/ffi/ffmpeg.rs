@@ -1,4 +1,6 @@
 //! `aoidos_ffmpeg_bridge`（FFmpeg LGPL 稳定 C99 ABI v1）极薄 `extern "C"` 绑定与 RAII 封装。
+//!
+//! SDK v1.0.0 起帧时间戳与定位参数均相对于容器起点，音视频使用独立解复用游标。
 
 #![allow(unsafe_code)]
 

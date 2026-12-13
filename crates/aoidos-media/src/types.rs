@@ -310,6 +310,7 @@ pub enum MediaError {
     InvalidSdkLock(String),
     AbiMismatch { expected: u32, found: u32 },
     UnsupportedTarget(String),
+    UnsupportedPackage(String),
     LibraryNotFound(String),
     DecodeFailed(String),
     SubtitleRenderFailed(String),
@@ -328,6 +329,9 @@ impl fmt::Display for MediaError {
                 )
             }
             Self::UnsupportedTarget(target) => write!(f, "不支持的目标平台：{target}"),
+            Self::UnsupportedPackage(package) => {
+                write!(f, "不支持的 aoidos-sdk 媒体组件：{package}")
+            }
             Self::LibraryNotFound(detail) => {
                 write!(f, "未找到所需原生动态库或未启用对应 feature：{detail}")
             }

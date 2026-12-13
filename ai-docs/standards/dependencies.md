@@ -8,9 +8,11 @@
 | --- | --- | --- |
 | `aoidos-platform` | 无 | 纯标准库，永久保持零外部依赖。 |
 | `aoidos-foundation` | `glam = "=0.33.12"` | MIT 或 Apache-2.0，与 `aoidos-historia` 锁定的 Bevy `0.20.1`（`bevy_math`）解析的 `glam` 版本严格对齐，并在 `.github/dependabot.yml` 锁定防误升。 |
+| `aoidos-media` | `aoidos-platform` | 默认零第三方 Rust 依赖；可选 `native-ffmpeg` / `native-libass` 仅链接 `aoidos-sdk` v1.0.0 起同 Release 的组件化动态库，不引入 Cargo 原生依赖。 |
 
 ## 依赖准入原则
 
 - 优先用 Rust 标准库实现；新增第三方依赖必须登记实际消费者、许可证（须在 `deny.toml` 允许列表内）、MSRV、feature 集与验收用例。
 - 所有依赖均通过 `deny.toml` 执行 RustSec 公告、宽松许可证、重复版本与未知来源检查。
 - 禁止引入任何需要 C/C++ 系统库或原生 SDK 链接的重型依赖（原生二进制运行时由 `aoidos-sdk` 承接）。
+- `aoidos-media` 的 SDK 组件必须来自同一版本 Release，并按[媒体运行时契约](../architecture/media.md)校验 `manifest.json` 摘要、组装前缀和 ABI 主版本。

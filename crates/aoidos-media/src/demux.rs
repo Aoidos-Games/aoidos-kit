@@ -4,6 +4,9 @@
 //! - [`DemuxRole::Playback`] 输出 CPU 上的 RGBA8 视频帧与交错 `f32` PCM。
 //! - [`DemuxRole::AiPrefetch`] 仅输出音频，保留源音轨的采样率与声道数。
 //!   调用方可通过 [`AudioPcmChunk::to_asr_pcm_16k_mono`] 转换为 16 kHz 单声道。
+//!
+//! SDK v1.0.0 的 C99 桥以容器起点作为音视频公共时间零点，并让两条轨道独立推进到
+//! EOF；较短轨道结束后不会截断另一轨。`seek` 与帧 `Pts` 都使用该公共时间轴。
 
 use std::path::Path;
 
