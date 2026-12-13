@@ -33,3 +33,4 @@
 | 009 | [工程命令行为与工作区覆盖率](task/009-xtask-behavior-coverage.md) | `done` | 008 | 验证工具调度、失败恢复、Git hook 与变更范围，默认工作区行覆盖率超过 85% |
 | 010 | [下载校验与工程命令回归](task/010-download-and-cli-regressions.md) | `done` | 009 | 离线验证摘要失败保护、缓存复用和 Cargo 参数语义 |
 | 011 | [统一委派职责与独立评审条件](task/011-review-routing.md) | `done` | 无 | 区分验证与评审，明确子代理权限和豁免依据 |
+| 012 | [补齐进程树与暂存回归及 `aoidos-xtask` 锁定检查接口](task/012-xtask-locked-apis-and-tests.md) | `done` | 010、011 | 迁入孙进程树超时持锁释放测试、补齐 `Staging` 并发隔离与 `publish`、纯 Rust 跨平台诊断测试替身，并为 `layering` / `diagnostics` / `paths` 补齐 `engine_adapters`、`*_locked` 与工具链辅助接口 |

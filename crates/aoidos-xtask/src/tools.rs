@@ -71,32 +71,29 @@ impl CargoTool {
         let parent = dir.parent().ok_or("工具安装目录缺少父路径")?;
         fs::create_dir_all(parent)?;
         let staging = Staging::create(parent, self.crate_name)?;
-        let mut cmd = project.cargo();
-        cmd.args([
-            "install",
-            "--locked",
-            "--version",
-            &format!("={}", self.version),
-            "--root",
-        ])
-        .arg(staging.path())
-        .arg(self.crate_name);
-        command::timed(&mut cmd, INSTALL_TIMEOUT)?;
+        staging.publish(&dir, |staged| {
+            let mut cmd = project.cargo();
+            cmd.args([
+                "install",
+                "--locked",
+                "--version",
+                &format!("={}", self.version),
+                "--root",
+            ])
+            .arg(staged)
+            .arg(self.crate_name);
+            command::timed(&mut cmd, INSTALL_TIMEOUT)?;
 
-        let staged_binary = staging
-            .path()
-            .join("bin")
-            .join(executable_name(self.binary_name));
-        if !staged_binary.is_file() {
-            return Err(format!(
-                "工具安装成功但未生成可执行文件：{}",
-                staged_binary.display()
-            )
-            .into());
-        }
-
-        aoidos_platform::remove_dir_all_if_exists(&dir)?;
-        fs::rename(staging.path(), &dir)?;
+            let staged_binary = staged.join("bin").join(executable_name(self.binary_name));
+            if !staged_binary.is_file() {
+                return Err(format!(
+                    "工具安装成功但未生成可执行文件：{}",
+                    staged_binary.display()
+                )
+                .into());
+            }
+            Ok(())
+        })?;
         Ok(binary)
     }
 }
@@ -144,6 +141,35 @@ impl Staging {
     /// 返回暂存目录路径。
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// 在暂存目录内执行 `prepare`，成功后清理已有目标并原子重命名发布到 `destination`。
+    ///
+    /// 调用方须确保 `destination` 与创建本 [`Staging`] 时的 `parent` 位于同一文件系统且父目录已存在。
+    /// 若 `prepare` 失败，保留原有 `destination`，并在 `Drop` 时自动清理暂存目录。
+    ///
+    /// # Errors
+    /// `prepare` 返回错误、清理旧目标失败或重命名失败时返回错误。
+    pub fn publish(self, destination: &Path, prepare: impl FnOnce(&Path) -> Result) -> Result {
+        prepare(self.path())?;
+        remove_entry_if_exists(destination)?;
+        fs::rename(self.path(), destination)?;
+        Ok(())
+    }
+}
+
+fn remove_entry_if_exists(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
+        #[cfg(windows)]
+        Ok(metadata)
+            if std::os::windows::fs::FileTypeExt::is_symlink_dir(&metadata.file_type()) =>
+        {
+            fs::remove_dir(path)
+        }
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     }
 }
 

@@ -10,6 +10,10 @@ publish = false
 [lib]
 path = "src/xtask.rs"
 
+[[test]]
+name = "diagnostics"
+harness = false
+
 [features]
 default = []
 download = ["dep:sha2"]
