@@ -21,6 +21,17 @@ pub enum DemuxRole {
     AiPrefetch,
 }
 
+impl DemuxRole {
+    /// 返回 SDK v1 C ABI 使用的角色编号。
+    #[cfg(feature = "native-ffmpeg")]
+    pub(crate) const fn native_value(self) -> i32 {
+        match self {
+            Self::Playback => 0,
+            Self::AiPrefetch => 1,
+        }
+    }
+}
+
 /// 跨后端媒体解复用与解码安全接口。
 pub trait MediaDecoder {
     /// 返回容器探测后的媒体流总览。
@@ -66,7 +77,8 @@ impl FfmpegDecoder {
     pub fn open(path: &Path, role: DemuxRole, policy: HwAccelPolicy) -> Result<Self, MediaError> {
         #[cfg(feature = "native-ffmpeg")]
         {
-            let (ctx, info) = crate::ffi::ffmpeg::NativeFfmpegDecoder::open(path, role)?;
+            let (ctx, info) =
+                crate::ffi::ffmpeg::NativeFfmpegDecoder::open(path, role.native_value())?;
             Ok(Self {
                 role,
                 policy,
@@ -141,4 +153,21 @@ impl MediaDecoder for FfmpegDecoder {
             ))
         }
     }
+}
+
+#[cfg(all(test, not(feature = "native-ffmpeg")))]
+#[test]
+fn prefetch_skips_video_before_calling_the_backend() {
+    // SDK 本身也会屏蔽预读视频。使用未链接的后端，才能区分 Rust 守卫和 SDK 返回的 EOF。
+    let mut decoder = FfmpegDecoder {
+        role: DemuxRole::AiPrefetch,
+        policy: HwAccelPolicy::software_only(),
+        info: MediaInfo::default(),
+    };
+    assert!(matches!(decoder.next_video_frame(), Ok(None)));
+    decoder.role = DemuxRole::Playback;
+    assert!(matches!(
+        decoder.next_video_frame(),
+        Err(MediaError::LibraryNotFound(_))
+    ));
 }

@@ -1,6 +1,6 @@
 # 003 — 下游消费仓接入与单一权威源收口
 
-- 状态：`planned`
+- 状态：`in-progress`
 - 依赖：[002 — `xtask` 质量入口与三平台 CI 接入](002-ci-and-xtask-tooling.md)
 
 ## 目标与范围
@@ -10,7 +10,7 @@
 ## 设计与实施
 
 - 遵循[分层与演进路线](../architecture/layering.md)。
-- 下游切换时核对 `cargo tree --locked` 中 `glam` 仅解析单一版本 `0.33.12`。
+- 下游切换时核对 `cargo tree --locked` 中 `glam` 仅解析[锁定的单一版本](../standards/dependencies.md)。
 
 ## 验收与验证
 
@@ -23,4 +23,4 @@
 
 ## 结果与剩余项
 
-待 002 完成后启动。
+按[任务索引](../task-index.md)，Historia PR #57 已接入并清理副本。Echo 接入及下游完整验收仍待确认。

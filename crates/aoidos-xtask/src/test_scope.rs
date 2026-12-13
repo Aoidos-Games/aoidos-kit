@@ -1,7 +1,7 @@
 //! 按变更路径与 Cargo 反向依赖闭包计算最小测试与验证范围。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use aoidos_platform::display_portable_path;
 
@@ -149,7 +149,7 @@ pub fn plan_for_paths(
     root: &Path,
 ) -> ChangePlan {
     plan_with_package_paths(changed_paths, metadata, root, |declared, member| {
-        normalize_path(declared) == normalize_path(member)
+        scope_path(declared) == scope_path(member)
     })
 }
 
@@ -170,6 +170,30 @@ fn plan_for_checkout(
     })
 }
 
+// Windows canonicalize 返回扩展路径，Cargo 常返回普通盘符或 UNC 路径。
+// 仅统一选包比较使用的前缀，不修改传给文件系统的路径。
+fn scope_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut parts = path.components();
+        if let Some(Component::Prefix(prefix)) = parts.next() {
+            let mut plain = match prefix.kind() {
+                Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:\\", char::from(letter))),
+                Prefix::VerbatimUNC(server, share) => PathBuf::from(r"\\").join(server).join(share),
+                _ => return normalize_path(path),
+            };
+            for part in parts {
+                if part != Component::RootDir {
+                    plain.push(part.as_os_str());
+                }
+            }
+            return normalize_path(&plain);
+        }
+    }
+    normalize_path(path)
+}
+
 fn plan_with_package_paths(
     changed_paths: &[String],
     metadata: &WorkspaceMetadata,
@@ -183,14 +207,30 @@ fn plan_with_package_paths(
         packages: BTreeSet::new(),
     };
 
+    let root = scope_path(root);
     let member_prefixes: Vec<(&str, String)> = metadata
         .packages
         .iter()
         .filter_map(|pkg| {
-            let rel = pkg.directory.strip_prefix(root).ok()?;
+            let directory = scope_path(&pkg.directory);
+            let rel = directory.strip_prefix(&root).ok()?;
             Some((pkg.name.as_str(), display_portable_path(rel)))
         })
         .collect();
+
+    // Cargo target 入口可以通过 `path = "../../.githooks/hooks.rs"` 等方式位于包目录之外。
+    // 这些文件仍属于声明它们的 workspace 包，按规范化后的 target 源路径精确归属。
+    let mut target_files: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for package in &metadata.packages {
+        for target in &package.targets {
+            if let Ok(relative) = scope_path(target).strip_prefix(&root) {
+                target_files
+                    .entry(display_portable_path(relative))
+                    .or_default()
+                    .push(&package.name);
+            }
+        }
+    }
 
     let member_dirs: BTreeMap<_, _> = metadata
         .packages
@@ -222,6 +262,10 @@ fn plan_with_package_paths(
         }
         plan.docs_only = false;
 
+        let owners = target_files.get(changed_path);
+        if let Some(names) = owners {
+            direct_packages.extend(names.iter().copied());
+        }
         if changed_path.starts_with(".githooks/") {
             plan.hooks = true;
             continue;
@@ -245,7 +289,7 @@ fn plan_with_package_paths(
                 plan.hooks = true;
             }
             direct_packages.push_back(*name);
-        } else {
+        } else if owners.is_none() {
             plan.full_scope = true;
         }
     }
@@ -275,6 +319,28 @@ mod tests {
 
     use super::plan_for_paths;
     use crate::metadata::{DeclaredDependency, WorkspaceMetadata, WorkspacePackage};
+
+    #[cfg(windows)]
+    #[test]
+    fn scope_matches_windows_extended_and_cargo_paths() {
+        for (extended, ordinary) in [
+            (r"\\?\C:\repo", r"C:\repo"),
+            (r"\\?\UNC\server\share\repo", r"\\server\share\repo"),
+        ] {
+            let mut metadata = sample_metadata();
+            metadata.packages.truncate(1);
+            let package = &mut metadata.packages[0];
+            package.directory = Path::new(ordinary).join("crates/base");
+            package
+                .targets
+                .push(Path::new(ordinary).join("tools/entry.rs"));
+            for changed in ["crates/base/src/lib.rs", "tools/entry.rs"] {
+                let plan = plan_for_paths(&[changed.into()], &metadata, Path::new(extended));
+                assert!(!plan.full_scope, "{extended} {changed}");
+                assert_eq!(plan.packages, ["aoidos-platform".to_owned()].into());
+            }
+        }
+    }
 
     fn sample_metadata() -> WorkspaceMetadata {
         WorkspaceMetadata {
@@ -312,6 +378,20 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn shared_entry_selects_all_owners_and_dependents() {
+        let mut metadata = sample_metadata();
+        for index in [0, 2] {
+            metadata.packages[index]
+                .targets
+                .push(PathBuf::from("/repo/shared/main.rs"));
+        }
+        let plan = plan_for_paths(&["shared/main.rs".into()], &metadata, Path::new("/repo"));
+        assert!(!plan.full_scope);
+        assert_eq!(plan.packages.len(), 3);
+        assert!(!plan.hooks);
     }
 
     #[test]
@@ -377,3 +457,7 @@ mod tests {
         assert_eq!(plan.packages.len(), 3);
     }
 }
+
+#[cfg(all(test, not(miri)))]
+#[path = "test_scope/tests.rs"]
+mod fixture_tests;

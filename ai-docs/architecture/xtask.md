@@ -1,6 +1,6 @@
 # 工程调度库 `aoidos-xtask`
 
-`aoidos-xtask` 是面向组织内全部 Rust 仓库的可复用工程工具库（L2，依赖 `aoidos-platform` 与 `serde_json`）。各仓库的 `crates/xtask` 只需编写极薄的策略配置与 CLI 入口，即可共享同一套经过测试与 Miri 检验的基础设施。
+`aoidos-xtask` 是面向组织内全部 Rust 仓库的可复用工程工具库（L2，依赖 `aoidos-platform`、`serde_json` 和可选的 `sha2`）。各仓库的 `crates/xtask` 只需编写极薄的策略配置与 CLI 入口，即可共享同一套经过测试与 Miri 检验的基础设施。
 
 ## 模块契约
 
@@ -15,4 +15,6 @@
 | `test_scope` | `ChangePlan`、`plan_for_paths`、`collect_changed_paths`、`print_plan`、`verify_changed` | 变更路径分类与 Cargo 反向依赖闭包增量验证 |
 | `hooks` | `install`、`check_build`（支持 `locked` 模式） | 编译并原子安装 `.githooks/hooks.rs` 本机 Rust Git hooks |
 
-安装与下载复用 [`FileLock`](platform.md)。下载按目标路径互斥，取得锁后重新校验现有文件。不同目标可并行下载，等待锁占用下载的超时预算。目标目录保留 `.aoidos-download-locks/` 供进程共享。
+增量规划通过 Cargo target 路径识别包目录外的源码。修改 `.githooks/hooks.rs` 会选中所属的 `xtask` 测试并复核 hook 构建。路径折叠保留无法抵消的相对父目录。
+
+安装与下载复用 [`FileLock`](platform.md)。安装成功后先检查暂存目录中的目标文件，再替换工具缓存。下载按目标路径互斥，取得锁后重新校验现有文件。不同目标可并行下载，等待锁占用下载的超时预算。目标目录保留 `.aoidos-download-locks/` 供进程共享。

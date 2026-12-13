@@ -329,3 +329,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "metadata/tests.rs"]
+mod validation_tests;

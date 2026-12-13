@@ -6,9 +6,11 @@
 
 | Crate | 直接依赖 | 约束与用途 |
 | --- | --- | --- |
-| `aoidos-platform` | 无 | 纯标准库，永久保持零外部依赖。 |
-| `aoidos-foundation` | `glam = "=0.33.12"` | MIT 或 Apache-2.0，与 `aoidos-historia` 锁定的 Bevy `0.20.1`（`bevy_math`）解析的 `glam` 版本严格对齐，并在 `.github/dependabot.yml` 锁定防误升。 |
+| `aoidos-platform` | 默认无 | 禁止非可选依赖。可选 OS 绑定与工具发现使用 `rustix`、`libc`、`windows-sys` 和 `cc`，见[平台契约](../architecture/platform.md)。 |
+| `aoidos-foundation` | [`glam` 精确版本](../../crates/aoidos-foundation/Cargo.toml) | MIT 或 Apache-2.0，与 `aoidos-historia` 锁定的 Bevy `0.20.1`（`bevy_math`）解析的 `glam` 版本严格对齐，并在 `.github/dependabot.yml` 锁定防误升。 |
 | `aoidos-media` | `aoidos-platform` | 默认零第三方 Rust 依赖；可选 `native-ffmpeg` / `native-libass` 仅链接 `aoidos-sdk` v1.0.0 起同 Release 的组件化动态库，不引入 Cargo 原生依赖。 |
+| `aoidos-xtask` | `aoidos-platform`、`serde_json`、可选 `sha2` | JSON 解析使用默认 feature（MSRV 1.71），`download` 使用无默认 feature 的 SHA-256 实现（MSRV 1.88）。两者均为 MIT 或 Apache-2.0，见[清单](../../crates/aoidos-xtask/Cargo.toml)。 |
+| `xtask` | `aoidos-xtask` | 工作区命令入口。 |
 
 ## 依赖准入原则
 

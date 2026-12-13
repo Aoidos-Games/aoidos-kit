@@ -3,7 +3,6 @@
 set -eo pipefail
 
 read -r -a packages <<< "${KIT_TEST_PACKAGES:-}"
-read -r -a features <<< "${KIT_TEST_FEATURES:-}"
 selected=()
 for package in "${packages[@]}"; do
     selected+=(-p "$package")
@@ -33,13 +32,9 @@ case "${1:-}" in
         fi
         if (( ${#selected[@]} == 0 )); then
             selected=(--workspace)
-            features=(aoidos-platform aoidos-xtask)
         fi
         cargo test --locked "${selected[@]}"
-        # 每个包单独启用 feature，保留其依赖的实际默认配置。
-        for package in "${features[@]}"; do
-            cargo test --locked -p "$package" --all-features
-        done
+        cargo run --locked --quiet -p xtask -- test-features "${packages[@]}"
         ;;
     *)
         printf 'Usage: %s <lint|test>\n' "$0" >&2

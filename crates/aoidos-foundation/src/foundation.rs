@@ -86,23 +86,5 @@ fn sweep_axis(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sweeping_hits_thin_wall_and_allows_sliding_along_it() {
-        let wall = Aabb::from_center_size(Vec3::new(2.0, 1.0, 0.0), Vec3::new(0.2, 2.0, 5.0));
-        let start_m = Vec3::new(0.0, 1.0, 0.0);
-        let half_size_m = Vec3::new(0.25, 1.0, 0.25);
-        let contact_m = slide_xz(start_m, half_size_m, Vec3::new(5.0, 4.0, -1.0), &[wall]);
-        assert!(contact_m.abs_diff_eq(Vec3::new(1.65, 1.0, -1.0), 1e-6));
-        assert_eq!(
-            slide_xz(contact_m, half_size_m, Vec3::X, &[wall]),
-            contact_m
-        );
-        assert_eq!(
-            slide_xz(contact_m, half_size_m, Vec3::NEG_X, &[wall]),
-            contact_m - Vec3::X
-        );
-    }
-}
+#[path = "foundation/tests.rs"]
+mod tests;

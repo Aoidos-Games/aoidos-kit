@@ -26,6 +26,21 @@ fn open_fixture(name: &str) -> Result<FfmpegDecoder, Box<dyn std::error::Error>>
 
 #[test]
 #[ignore = "需要 aoidos-sdk v1.0.0 或更新的组件化原生媒体库及时间线样片"]
+fn ai_prefetch_role_never_returns_video_frames() -> Result<(), Box<dyn std::error::Error>> {
+    let mut decoder = FfmpegDecoder::open(
+        &fixture_path("offset-timeline.ts")?,
+        DemuxRole::AiPrefetch,
+        HwAccelPolicy::software_only(),
+    )?;
+    assert_eq!(decoder.role(), DemuxRole::AiPrefetch);
+    assert!(decoder.next_video_frame()?.is_none());
+    assert!(decoder.next_audio_chunk()?.is_some());
+    assert!(decoder.next_video_frame()?.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "需要 aoidos-sdk v1.0.0 或更新的组件化原生媒体库及时间线样片"]
 fn normalizes_offset_timeline_and_seeks_relative_to_media_start()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut decoder = open_fixture("offset-timeline.ts")?;

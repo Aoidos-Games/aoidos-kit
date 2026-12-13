@@ -9,7 +9,6 @@ use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::time::Duration;
 
-use crate::demux::DemuxRole;
 use crate::types::{
     AudioPcmChunk, AudioStreamInfo, HwAccelBackend, MediaError, MediaInfo, PixelFormat, Pts,
     VideoFrame, VideoStreamInfo,
@@ -154,7 +153,7 @@ pub(crate) struct NativeFfmpegDecoder {
 }
 
 impl NativeFfmpegDecoder {
-    pub(crate) fn open(path: &Path, role: DemuxRole) -> Result<(Self, MediaInfo), MediaError> {
+    pub(crate) fn open(path: &Path, role: i32) -> Result<(Self, MediaInfo), MediaError> {
         verify_lgpl_runtime()?;
 
         let path_str = path
@@ -163,14 +162,9 @@ impl NativeFfmpegDecoder {
         let c_path = CString::new(path_str)
             .map_err(|_| MediaError::UnsupportedFormat("媒体文件路径包含 NUL 字节".into()))?;
 
-        let role_id = match role {
-            DemuxRole::Playback => 0,
-            DemuxRole::AiPrefetch => 1,
-        };
-
         let mut ptr_out: *mut AoidosDecoder = ptr::null_mut();
         // SAFETY: c_path 为合法 NUL 结尾字符串，ptr_out 有效且失败时保持空。
-        let rc = unsafe { aoidos_decoder_open(c_path.as_ptr(), role_id, &mut ptr_out) };
+        let rc = unsafe { aoidos_decoder_open(c_path.as_ptr(), role, &mut ptr_out) };
         if rc < 0 {
             return Err(MediaError::DecodeFailed(format!(
                 "aoidos_decoder_open 打开失败（错误码 {rc}）"

@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use aoidos_xtask::diagnostics::{self, MiriSpec};
 use aoidos_xtask::layering::{self, LayerSpec, LayeringPolicy};
+use aoidos_xtask::metadata::{load_raw_locked, required_array, required_string};
 use aoidos_xtask::paths::Project;
 use aoidos_xtask::{Result, command, hooks, report_exit, run_clippy, run_format, test_scope};
 
@@ -51,15 +52,82 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
     forbidden_product_prefixes: &["historia-", "echo-"],
 };
 
-const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: &[
-        "aoidos-platform",
-        "aoidos-foundation",
-        "aoidos-media",
-        "aoidos-xtask",
-    ],
-    bin_targets: &[],
-};
+#[derive(Default)]
+struct Checks {
+    libraries: Vec<String>,
+    binaries: Vec<(String, String)>,
+    features: Vec<String>,
+    members: Vec<String>,
+}
+
+impl Checks {
+    fn load(project: &Project) -> Result<Self> {
+        let metadata = load_raw_locked(project, "--no-deps")?;
+        let mut checks = Self::default();
+        for package in required_array(&metadata, "packages")? {
+            let name = required_string(package, "name")?;
+            checks.members.push(name.to_owned());
+            // 原生媒体依赖独立的 SDK 前缀，由 macOS 作业执行。
+            let features = package["features"]
+                .as_object()
+                .ok_or("缺少 Cargo features")?;
+            if name != "aoidos-media" && features.keys().any(|key| key != "default") {
+                checks.features.push(name.to_owned());
+            }
+            for target in required_array(package, "targets")? {
+                let kinds = required_array(target, "kind")?;
+                if kinds.iter().any(|kind| {
+                    matches!(
+                        kind.as_str(),
+                        Some("lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro")
+                    )
+                }) {
+                    checks.libraries.push(name.to_owned());
+                } else if kinds.iter().any(|kind| kind == "bin") {
+                    checks
+                        .binaries
+                        .push((name.to_owned(), required_string(target, "name")?.to_owned()));
+                }
+            }
+        }
+        Ok(checks)
+    }
+
+    fn test_features(&self, project: &Project, selected: &[String]) -> Result {
+        if let Some(unknown) = selected.iter().find(|name| !self.members.contains(name)) {
+            return Err(format!("未知 workspace 包：{unknown}").into());
+        }
+        // 逐包执行，避免依赖的 feature 被其他成员统一启用。
+        for name in &self.features {
+            if selected.is_empty() || selected.contains(name) {
+                command::run(project.cargo().args([
+                    "test",
+                    "--locked",
+                    "-p",
+                    name,
+                    "--all-features",
+                ]))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn miri(&self, project: &Project) -> Result {
+        let libraries: Vec<_> = self.libraries.iter().map(String::as_str).collect();
+        let binaries: Vec<_> = self
+            .binaries
+            .iter()
+            .map(|(package, bin)| (package.as_str(), bin.as_str()))
+            .collect();
+        diagnostics::miri(
+            project,
+            &MiriSpec {
+                lib_packages: &libraries,
+                bin_targets: &binaries,
+            },
+        )
+    }
+}
 
 fn main() -> ExitCode {
     report_exit(dispatch())
@@ -93,22 +161,13 @@ fn dispatch() -> Result {
             layering::check(&project, &LAYERING_POLICY)?;
             run_clippy(&project, &[], true)?;
             command::run(project.cargo().args(["test", "--workspace"]))?;
-            command::run(project.cargo().args([
-                "test",
-                "-p",
-                "aoidos-platform",
-                "--all-features",
-            ]))?;
-            command::run(
-                project
-                    .cargo()
-                    .args(["test", "-p", "aoidos-xtask", "--all-features"]),
-            )?;
+            Checks::load(&project)?.test_features(&project, &[])?;
             hooks::check_build(&project, XTASK_PACKAGE, HOOK_BINARY, false)
         }
+        Some("test-features") => Checks::load(&project)?.test_features(&project, &args[1..]),
         Some("ub-check") => {
             reject_extra_args("ub-check", &args[1..])?;
-            diagnostics::miri(&project, &MIRI_SPEC)
+            Checks::load(&project)?.miri(&project)
         }
         Some("coverage") => {
             reject_extra_args("coverage", &args[1..])?;
@@ -144,6 +203,7 @@ fn usage() -> &'static str {
      - cargo format [--check]\n\
      - cargo lint [layering|clippy] --check\n\
      - cargo quality\n\
+     - cargo run -p xtask -- test-features [package ...]\n\
      - cargo ub-check\n\
      - cargo coverage\n\
      - cargo dependency-audit\n\
@@ -166,4 +226,38 @@ fn parse_base_flag(args: &[String]) -> Result<Option<&str>> {
         [flag, reference] if flag == "--base" => Ok(Some(reference.as_str())),
         _ => Err(format!("未知参数：{args:?}\n{}", usage()).into()),
     }
+}
+
+#[cfg(all(test, not(miri)))]
+#[test]
+fn checks_include_workspace_targets_and_portable_features() -> Result {
+    let project = Project::from_xtask_manifest(env!("CARGO_MANIFEST_DIR"))?;
+    let checks = Checks::load(&project)?;
+    for layer in LAYERING_POLICY.layers {
+        assert!(
+            checks.libraries.iter().any(|name| name == layer.package)
+                || checks
+                    .binaries
+                    .iter()
+                    .any(|(name, _)| name == layer.package),
+            "{} 未进入 Miri 验证",
+            layer.package
+        );
+    }
+    for bin in [XTASK_PACKAGE, HOOK_BINARY] {
+        assert!(
+            checks
+                .binaries
+                .contains(&(XTASK_PACKAGE.to_owned(), bin.to_owned())),
+            "缺少 {bin}"
+        );
+    }
+    for name in ["aoidos-platform", "aoidos-xtask"] {
+        assert!(
+            checks.features.iter().any(|package| package == name),
+            "缺少 {name}"
+        );
+    }
+    assert!(!checks.features.iter().any(|name| name == "aoidos-media"));
+    Ok(())
 }
