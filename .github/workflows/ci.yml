@@ -32,46 +32,68 @@ concurrency:
 
 jobs:
   scope:
-    name: Resolve PR module scope
-    if: github.event_name == 'pull_request'
+    name: Resolve change scope (ubuntu-24.04)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     outputs:
+      full_scope: ${{ steps.plan.outputs.full_scope }}
+      docs_only: ${{ steps.plan.outputs.docs_only }}
+      hooks: ${{ steps.plan.outputs.hooks }}
       packages: ${{ steps.plan.outputs.packages }}
+      packages_l1: ${{ steps.plan.outputs.packages_l1 }}
+      packages_l2: ${{ steps.plan.outputs.packages_l2 }}
       miri: ${{ steps.plan.outputs.miri }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify module selection
-        shell: bash
-        run: python3 -B -m unittest discover -s .github/scripts -p test_ci_scope.py
-
-      - name: Classify changes from the PR merge commit
-        id: paths
-        shell: bash
-        run: python3 -B .github/scripts/ci_scope.py paths
-
       - uses: ./.github/actions/project-toolchain
-        if: steps.paths.outputs.roots != ''
 
       - uses: ./.github/actions/rust-deps-cache
-        if: steps.paths.outputs.roots != ''
+        with:
+          profile: ci-check
 
-      - name: Resolve affected Cargo packages and diagnostics
+      - name: Compute layered L1/L2 test scope
         id: plan
         shell: bash
         env:
-          KIT_SCOPE_MODULE: ${{ steps.paths.outputs.module }}
-          KIT_SCOPE_ROOTS: ${{ steps.paths.outputs.roots }}
-        run: python3 -B .github/scripts/ci_scope.py plan
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          FULL_QUALITY: ${{ inputs.full-quality }}
+        run: |
+          set -euo pipefail
+          if [[ "$FULL_QUALITY" == "true" || "$EVENT_NAME" != "pull_request" ]]; then
+            cargo run --quiet --locked -p xtask -- test-plan --ci --force-full >> "$GITHUB_OUTPUT"
+          else
+            files=""
+            if ! files="$(git -c core.quotePath=false diff --no-renames --name-only "origin/${BASE_REF}...HEAD")"; then
+              files=""
+            fi
+            if [[ -n "$files" ]]; then
+              printf '%s\n' "$files"
+            fi | cargo run --quiet --locked -p xtask -- test-plan --ci >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish scope summary
+        shell: bash
+        env:
+          FULL_SCOPE: ${{ steps.plan.outputs.full_scope }}
+          PACKAGES_L1: ${{ steps.plan.outputs.packages_l1 }}
+          PACKAGES_L2: ${{ steps.plan.outputs.packages_l2 }}
+        run: |
+          {
+            echo "Kit CI 范围：**$([[ "$FULL_SCOPE" == "true" ]] && echo '全工作区' || echo '增量 L1 → L2')**"
+            echo ""
+            echo "- L1（直接受影响）：\`$PACKAGES_L1\`"
+            echo "- L2（反向依赖闭包）：\`$PACKAGES_L2\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   format-and-lint:
-    needs: scope
-    if: ${{ !cancelled() }}
-    name: Format, layering, clippy and audit (ubuntu-24.04)
+    needs: [scope]
+    if: ${{ needs.scope.outputs.docs_only != 'true' }}
+    name: Format, layering, hooks and audit (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -80,38 +102,162 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/project-toolchain
-
-      - uses: ./.github/actions/rust-deps-cache
-        id: cache
         with:
-          profile: ${{ !inputs.full-quality && 'ci-lint' || '' }}
-          audit-tool: "true"
+          components: "rustfmt"
 
-      - name: Check Rust formatting, layering, Clippy and hook build
+      - id: cache
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-check
+
+      - id: deny-cache
+        uses: ./.github/actions/cargo-tool-cache
+        with:
+          tool: cargo-deny
+
+      - name: Check Rust formatting and workspace layering
         if: ${{ !inputs.full-quality }}
         shell: bash
-        env:
-          KIT_TEST_PACKAGES: ${{ needs.scope.outputs.packages }}
-        run: bash .github/scripts/check-workspace.sh lint
+        run: |
+          set -euo pipefail
+          cargo format --check
+          cargo lint layering --check
+
+      - name: Check Git hook build
+        if: ${{ !inputs.full-quality && (needs.scope.outputs.full_scope == 'true' || needs.scope.outputs.hooks == 'true') }}
+        shell: bash
+        run: cargo hooks check
 
       - name: Check RustSec advisories, licenses and dependency policy
         shell: bash
         run: cargo dependency-audit
 
-      - if: success() && github.ref == 'refs/heads/main'
+      - if: success()
         uses: ./.github/actions/rust-deps-cache
         with:
-          profile: ${{ !inputs.full-quality && 'ci-lint' || '' }}
+          profile: ci-check
           mode: save
-          audit-tool: "true"
-          downloads-hit: ${{ steps.cache.outputs.downloads-hit }}
-          build-hit: ${{ steps.cache.outputs.build-hit }}
-          audit-hit: ${{ steps.cache.outputs.audit-hit }}
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
 
-  test:
-    needs: scope
-    if: ${{ !cancelled() }}
-    name: Workspace tests (${{ matrix.runner }})
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/cargo-tool-cache
+        with:
+          tool: cargo-deny
+          mode: save
+          cache-hit: ${{ steps.deny-cache.outputs.cache-hit }}
+
+  clippy:
+    needs: [scope]
+    if: ${{ !inputs.full-quality && needs.scope.outputs.packages != '[]' }}
+    name: Clippy (${{ matrix.package }}, ubuntu-24.04)
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.scope.outputs.packages) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/project-toolchain
+        with:
+          components: "clippy"
+
+      - id: cache
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-clippy
+
+      - name: Run locked Clippy for ${{ matrix.package }}
+        shell: bash
+        env:
+          CLIPPY_PACKAGE: ${{ matrix.package }}
+        run: cargo lint clippy --package "$CLIPPY_PACKAGE" --check
+
+      - if: success() && matrix.package == 'xtask'
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-clippy
+          mode: save
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
+
+  test-l1:
+    needs: [scope]
+    if: ${{ !inputs.full-quality && needs.scope.outputs.packages_l1 != '[]' }}
+    name: Test L1 (${{ matrix.package }}, ${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025, macos-26]
+        package: ${{ fromJSON(needs.scope.outputs.packages_l1) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/project-toolchain
+
+      - uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-test
+
+      - name: Run locked Rust tests for ${{ matrix.package }}
+        shell: bash
+        env:
+          TEST_PACKAGE: ${{ matrix.package }}
+        run: cargo run --quiet --locked -p xtask -- test-rust "$TEST_PACKAGE"
+
+  test-l2:
+    needs: [scope, test-l1]
+    if: >-
+      !cancelled() && !inputs.full-quality
+      && needs.scope.result == 'success'
+      && needs.scope.outputs.packages_l2 != '[]'
+      && (needs.test-l1.result == 'success' || needs.test-l1.result == 'skipped')
+    name: Test L2 (${{ matrix.package }}, ${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025, macos-26]
+        package: ${{ fromJSON(needs.scope.outputs.packages_l2) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: toolchain
+        uses: ./.github/actions/project-toolchain
+
+      - id: cache
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-test
+
+      - name: Run locked Rust tests for ${{ matrix.package }}
+        shell: bash
+        env:
+          TEST_PACKAGE: ${{ matrix.package }}
+        run: cargo run --quiet --locked -p xtask -- test-rust "$TEST_PACKAGE"
+
+      - if: success() && matrix.package == 'xtask'
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-test
+          mode: save
+          save-downloads: "true"
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
+          downloads-hit: ${{ steps.toolchain.outputs.download-cache-hit }}
+
+  full-quality:
+    needs: [scope]
+    if: ${{ inputs.full-quality }}
+    name: Full quality (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
@@ -123,31 +269,32 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/project-toolchain
-
-      - uses: ./.github/actions/rust-deps-cache
-        id: cache
+      - id: toolchain
+        uses: ./.github/actions/project-toolchain
         with:
-          profile: ${{ inputs.full-quality && 'quality' || 'ci-test' }}
+          components: "all"
 
-      - name: Run workspace tests or scheduled full quality checks
-        shell: bash
-        env:
-          KIT_FULL_QUALITY: ${{ inputs.full-quality }}
-          KIT_TEST_PACKAGES: ${{ needs.scope.outputs.packages }}
-        run: bash .github/scripts/check-workspace.sh test
-
-      - if: success() && github.ref == 'refs/heads/main'
+      - id: cache
         uses: ./.github/actions/rust-deps-cache
         with:
-          profile: ${{ inputs.full-quality && 'quality' || 'ci-test' }}
+          profile: quality
+
+      - name: Run full cargo quality
+        shell: bash
+        run: cargo quality
+
+      - if: success()
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: quality
           mode: save
-          downloads-hit: ${{ steps.cache.outputs.downloads-hit }}
-          build-hit: ${{ steps.cache.outputs.build-hit }}
+          save-downloads: "true"
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
+          downloads-hit: ${{ steps.toolchain.outputs.download-cache-hit }}
 
   miri:
-    needs: scope
-    if: ${{ !cancelled() && (inputs.full-quality || needs.scope.outputs.miri != 'false') }}
+    needs: [scope]
+    if: ${{ inputs.full-quality || needs.scope.outputs.miri == 'true' }}
     name: Miri UB check (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -157,15 +304,18 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/project-toolchain
+
       - uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-check
 
       - name: Run Miri on pure Rust workspace crates
         shell: bash
         run: cargo ub-check
 
   native-media:
-    needs: scope
-    if: ${{ !cancelled() && (!needs.scope.outputs.packages || contains(needs.scope.outputs.packages, 'aoidos-media')) }}
+    needs: [scope]
+    if: ${{ inputs.full-quality || contains(fromJSON(needs.scope.outputs.packages), 'aoidos-media') }}
     name: Native media regression (macOS arm64)
     runs-on: macos-26
     timeout-minutes: 20
