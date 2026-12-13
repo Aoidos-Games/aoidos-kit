@@ -1,6 +1,6 @@
 //! `aoidos-media` 构建脚本：仅在启用 `native-ffmpeg` 或 `native-libass` 时
-//! 指向 `aoidos-sdk` 预编译动态库目录并发出链接指令；默认构建零本机依赖，
-//! 无需安装 `libclang` 或 C++ 编译器。
+//! 指向由 `aoidos-sdk` v1.0.0 起组件归档组装出的动态库目录并发出链接指令；
+//! 默认构建零本机依赖，无需安装 `libclang` 或 C++ 编译器。
 
 use std::env;
 use std::path::PathBuf;
@@ -32,6 +32,7 @@ fn resolve_sdk_lib_dir() -> Option<PathBuf> {
     if let Some(explicit) = env::var_os("AOIDOS_SDK_MEDIA_LIB_DIR") {
         return Some(PathBuf::from(explicit));
     }
+    // AOIDOS_SDK_DIR 指向 ffmpeg、media-bridge、libass 及其依赖包合并后的公共前缀。
     let sdk_root = env::var_os("AOIDOS_SDK_DIR").map(PathBuf::from)?;
     let lib_dir = sdk_root.join("lib");
     if lib_dir.is_dir() {

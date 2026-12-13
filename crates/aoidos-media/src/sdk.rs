@@ -60,6 +60,66 @@ impl SdkTarget {
     }
 }
 
+/// `aoidos-sdk` v1.0.0 起按组件发布的媒体运行时包。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SdkPackage {
+    /// 精简 LGPL FFmpeg 动态库（已静态集成 dav1d）。
+    Ffmpeg,
+    /// Aoidos C99 媒体桥，运行时依赖 `ffmpeg`。
+    MediaBridge,
+    /// ISC `libass` 字幕渲染库。
+    LibAss,
+    /// `libass` 的 MIT 文本塑形依赖。
+    HarfBuzz,
+    /// `libass` 的 FTL 字形光栅化依赖。
+    FreeType,
+    /// `libass` 的 LGPL 双向文本排版依赖。
+    FriBidi,
+}
+
+impl SdkPackage {
+    /// 返回与 `aoidos-sdk` 发布清单一致的包名。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ffmpeg => "ffmpeg",
+            Self::MediaBridge => "media-bridge",
+            Self::LibAss => "libass",
+            Self::HarfBuzz => "harfbuzz",
+            Self::FreeType => "freetype",
+            Self::FriBidi => "fribidi",
+        }
+    }
+
+    /// 从发布清单中的包名解析。
+    pub fn parse(raw: &str) -> Result<Self, MediaError> {
+        match raw.trim() {
+            "ffmpeg" => Ok(Self::Ffmpeg),
+            "media-bridge" => Ok(Self::MediaBridge),
+            "libass" => Ok(Self::LibAss),
+            "harfbuzz" => Ok(Self::HarfBuzz),
+            "freetype" => Ok(Self::FreeType),
+            "fribidi" => Ok(Self::FriBidi),
+            other => Err(MediaError::UnsupportedPackage(other.to_owned())),
+        }
+    }
+
+    /// 返回指定目标平台的预期归档文件名。
+    #[must_use]
+    pub fn archive_filename(self, target: SdkTarget) -> String {
+        let extension = match target {
+            SdkTarget::WinX64 => "zip",
+            SdkTarget::LinuxX64 | SdkTarget::MacOsArm64 => "tar.gz",
+        };
+        format!(
+            "aoidos-sdk-{}-{}.{}",
+            self.as_str(),
+            target.as_str(),
+            extension
+        )
+    }
+}
+
 /// 单个目标平台在 `sdk-lock.toml` 中的产物校验条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockedArtifact {
@@ -72,7 +132,8 @@ pub struct LockedArtifact {
 pub struct SdkLock {
     pub sdk_version: String,
     pub abi_major: u32,
-    pub media_artifacts: BTreeMap<SdkTarget, LockedArtifact>,
+    /// 按目标平台与组件包索引的产物校验条目。
+    pub media_artifacts: BTreeMap<SdkTarget, BTreeMap<SdkPackage, LockedArtifact>>,
 }
 
 impl SdkLock {
@@ -80,25 +141,29 @@ impl SdkLock {
     ///
     /// 预期格式示例：
     /// ```toml
-    /// sdk_version = "0.1.0"
+    /// sdk_version = "1.0.0"
     /// abi_major = 1
     ///
-    /// [media.linux-x64]
-    /// filename = "aoidos-sdk-media-linux-x64.tar.gz"
+    /// [media.linux-x64.ffmpeg]
+    /// filename = "aoidos-sdk-ffmpeg-linux-x64.tar.gz"
     /// sha256 = "0123..."
+    ///
+    /// [media.linux-x64.media-bridge]
+    /// filename = "aoidos-sdk-media-bridge-linux-x64.tar.gz"
+    /// sha256 = "4567..."
     /// ```
     pub fn parse(content: &str) -> Result<Self, MediaError> {
         #[derive(Clone, Copy)]
         enum Section {
             Root,
-            Media(SdkTarget),
+            Media(SdkTarget, SdkPackage),
             Other,
         }
 
         let mut sdk_version: Option<String> = None;
         let mut abi_major: Option<u32> = None;
         let mut section = Section::Root;
-        let mut raw_entries: BTreeMap<SdkTarget, (Option<String>, Option<String>)> =
+        let mut raw_entries: BTreeMap<(SdkTarget, SdkPackage), (Option<String>, Option<String>)> =
             BTreeMap::new();
 
         for (idx, raw_line) in content.lines().enumerate() {
@@ -111,9 +176,15 @@ impl SdkLock {
             if line.starts_with('[') && line.ends_with(']') {
                 let header = line[1..line.len() - 1].trim();
                 if let Some(target_str) = header.strip_prefix("media.") {
-                    let target = SdkTarget::parse(target_str)?;
-                    section = Section::Media(target);
-                    raw_entries.entry(target).or_insert((None, None));
+                    let mut parts = target_str.splitn(2, '.');
+                    let target = SdkTarget::parse(parts.next().unwrap_or_default())?;
+                    let package = SdkPackage::parse(parts.next().ok_or_else(|| {
+                        MediaError::InvalidSdkLock(format!(
+                            "第 {line_no} 行 [media.{target_str}] 缺少组件包名"
+                        ))
+                    })?)?;
+                    section = Section::Media(target, package);
+                    raw_entries.entry((target, package)).or_insert((None, None));
                 } else {
                     section = Section::Other;
                 }
@@ -140,24 +211,30 @@ impl SdkLock {
                     })?;
                     abi_major = Some(parsed);
                 }
-                (Section::Media(target), "filename") => {
+                (Section::Media(target, package), "filename") => {
                     let name = parse_toml_string(val, line_no)?;
                     if name.is_empty() {
                         return Err(MediaError::InvalidSdkLock(format!(
                             "第 {line_no} 行 filename 不能为空"
                         )));
                     }
-                    let entry = raw_entries.entry(target).or_insert((None, None));
+                    let expected = package.archive_filename(target);
+                    if name != expected {
+                        return Err(MediaError::InvalidSdkLock(format!(
+                            "第 {line_no} 行 filename 应为 {expected}，实际为 {name}"
+                        )));
+                    }
+                    let entry = raw_entries.entry((target, package)).or_insert((None, None));
                     entry.0 = Some(name);
                 }
-                (Section::Media(target), "sha256") => {
+                (Section::Media(target, package), "sha256") => {
                     let digest = parse_toml_string(val, line_no)?;
                     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
                         return Err(MediaError::InvalidSdkLock(format!(
                             "第 {line_no} 行 sha256 必须为 64 位十六进制摘要"
                         )));
                     }
-                    let entry = raw_entries.entry(target).or_insert((None, None));
+                    let entry = raw_entries.entry((target, package)).or_insert((None, None));
                     entry.1 = Some(digest.to_ascii_lowercase());
                 }
                 _ => {}
@@ -176,15 +253,27 @@ impl SdkLock {
             });
         }
 
-        let mut media_artifacts = BTreeMap::new();
-        for (target, (filename, sha256)) in raw_entries {
+        let mut media_artifacts: BTreeMap<SdkTarget, BTreeMap<SdkPackage, LockedArtifact>> =
+            BTreeMap::new();
+        for ((target, package), (filename, sha256)) in raw_entries {
             let filename = filename.ok_or_else(|| {
-                MediaError::InvalidSdkLock(format!("[media.{}] 缺少 filename", target.as_str()))
+                MediaError::InvalidSdkLock(format!(
+                    "[media.{}.{}] 缺少 filename",
+                    target.as_str(),
+                    package.as_str()
+                ))
             })?;
             let sha256 = sha256.ok_or_else(|| {
-                MediaError::InvalidSdkLock(format!("[media.{}] 缺少 sha256", target.as_str()))
+                MediaError::InvalidSdkLock(format!(
+                    "[media.{}.{}] 缺少 sha256",
+                    target.as_str(),
+                    package.as_str()
+                ))
             })?;
-            media_artifacts.insert(target, LockedArtifact { filename, sha256 });
+            media_artifacts
+                .entry(target)
+                .or_default()
+                .insert(package, LockedArtifact { filename, sha256 });
         }
 
         Ok(Self {
@@ -194,14 +283,26 @@ impl SdkLock {
         })
     }
 
-    /// 获取指定目标平台的锁定媒体产物条目。
+    /// 获取指定目标平台与组件包的锁定产物条目。
     #[must_use]
-    pub fn media_for(&self, target: SdkTarget) -> Option<&LockedArtifact> {
-        self.media_artifacts.get(&target)
+    pub fn artifact_for(&self, target: SdkTarget, package: SdkPackage) -> Option<&LockedArtifact> {
+        self.media_artifacts.get(&target)?.get(&package)
+    }
+
+    /// 返回指定目标平台已锁定的媒体组件与产物条目。
+    pub fn artifacts_for(
+        &self,
+        target: SdkTarget,
+    ) -> impl Iterator<Item = (SdkPackage, &LockedArtifact)> {
+        self.media_artifacts
+            .get(&target)
+            .into_iter()
+            .flat_map(|artifacts| artifacts.iter())
+            .map(|(&package, artifact)| (package, artifact))
     }
 }
 
-/// 定位已解压的 `aoidos-sdk-media-<target>` 动态库目录布局。
+/// 定位由 v1.0.0 起独立组件归档组装后的 SDK 媒体前缀。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SdkRuntimeLayout {
     sdk_root: PathBuf,
@@ -210,6 +311,9 @@ pub struct SdkRuntimeLayout {
 
 impl SdkRuntimeLayout {
     /// 基于给定 SDK 根目录与宿主平台构造布局描述。
+    ///
+    /// `sdk_root` 应指向将 `ffmpeg`、`media-bridge`、`libass` 及其依赖包
+    /// 解压合并后的公共前缀，而非单个组件归档。
     #[must_use]
     pub fn new(sdk_root: impl Into<PathBuf>, host: HostOs) -> Self {
         Self {
@@ -241,10 +345,23 @@ impl SdkRuntimeLayout {
     }
 
     /// 按平台动态库命名惯例返回指定库名（如 `"avcodec"`、`"ass"`）的预期文件名。
+    ///
+    /// Windows 的 FFmpeg、`libass` 与 FriBidi DLL 带主版本号，映射与 SDK v1.0.0
+    /// 发布产物一致；未知库名回退为无版本文件名。
     #[must_use]
     pub fn shared_library_filename(&self, base_name: &str) -> String {
         match self.host {
-            HostOs::Windows => format!("{base_name}.dll"),
+            HostOs::Windows => match base_name {
+                "avcodec" => "avcodec-61.dll".to_owned(),
+                "avformat" => "avformat-61.dll".to_owned(),
+                "avutil" => "avutil-59.dll".to_owned(),
+                "avfilter" => "avfilter-10.dll".to_owned(),
+                "swresample" => "swresample-5.dll".to_owned(),
+                "swscale" => "swscale-8.dll".to_owned(),
+                "ass" => "ass-9.dll".to_owned(),
+                "fribidi" => "fribidi-0.dll".to_owned(),
+                _ => format!("{base_name}.dll"),
+            },
             HostOs::Linux | HostOs::Other => format!("lib{base_name}.so"),
             HostOs::Macos => format!("lib{base_name}.dylib"),
         }

@@ -1,6 +1,8 @@
 //! `aoidos-media`：Aoidos 组织级安全媒体抽象与纯 C FFI（FFmpeg LGPL + `libass` ISC）收口层。
 //!
 //! ## 架构边界
+//! - **SDK v1.0.0 组件化运行时**：`ffmpeg`、`media-bridge`、`libass` 及其依赖包从同一
+//!   Release 校验后合并为本地前缀；`sdk-lock.toml` 按目标平台和组件包记录摘要。
 //! - **零 `cxx`**：FFmpeg 与 `libass` 均为纯 C API，不引入 C++ 桥接层；所有 `unsafe` FFI
 //!   严格隔离在本 crate 的 `ffi` 子模块内（仅在启用 `native-ffmpeg` / `native-libass` 时编译）。
 //! - **AI 侧零 FFI**：`whisper.cpp`、`llama.cpp` 与 Silero VAD 运行在 `aoidos-sdk` 提供的独立
@@ -16,7 +18,9 @@ pub mod types;
 
 pub use ass::{AssCanvasSize, AssRenderer, LibAssRenderer, NullAssRenderer};
 pub use demux::{DemuxRole, FfmpegDecoder, MediaDecoder};
-pub use sdk::{LockedArtifact, SUPPORTED_SDK_ABI_MAJOR, SdkLock, SdkRuntimeLayout, SdkTarget};
+pub use sdk::{
+    LockedArtifact, SUPPORTED_SDK_ABI_MAJOR, SdkLock, SdkPackage, SdkRuntimeLayout, SdkTarget,
+};
 pub use types::{
     AudioPcmChunk, AudioStreamInfo, HwAccelBackend, HwAccelPolicy, MediaError, MediaInfo,
     PixelFormat, Pts, RgbaBitmapSlice, SubtitleCodec, SubtitleStreamInfo, VideoFrame,
@@ -158,15 +162,19 @@ mod tests {
         let valid = format!(
             r#"
             # aoidos-sdk 锁定清单
-            sdk_version = "0.1.0"
+            sdk_version = "1.0.0"
             abi_major = 1
 
-            [media.linux-x64]
-            filename = "aoidos-sdk-media-linux-x64.tar.gz"
+            [media.linux-x64.ffmpeg]
+            filename = "aoidos-sdk-ffmpeg-linux-x64.tar.gz"
             sha256 = "{digest}"
 
-            [media.macos-arm64]
-            filename = "aoidos-sdk-media-macos-arm64.tar.gz"
+            [media.linux-x64.media-bridge]
+            filename = "aoidos-sdk-media-bridge-linux-x64.tar.gz"
+            sha256 = "{digest}"
+
+            [media.macos-arm64.libass]
+            filename = "aoidos-sdk-libass-macos-arm64.tar.gz"
             sha256 = "{digest}"
             "#
         );
@@ -174,14 +182,35 @@ mod tests {
             Ok(v) => v,
             Err(err) => panic!("合法 sdk-lock.toml 解析失败：{err}"),
         };
-        assert_eq!(lock.sdk_version, "0.1.0");
+        assert_eq!(lock.sdk_version, "1.0.0");
         assert_eq!(lock.abi_major, SUPPORTED_SDK_ABI_MAJOR);
         assert_eq!(
-            lock.media_for(SdkTarget::LinuxX64)
+            lock.artifact_for(SdkTarget::LinuxX64, SdkPackage::Ffmpeg)
                 .map(|a| a.filename.as_str()),
-            Some("aoidos-sdk-media-linux-x64.tar.gz")
+            Some("aoidos-sdk-ffmpeg-linux-x64.tar.gz")
         );
-        assert!(lock.media_for(SdkTarget::WinX64).is_none());
+        assert_eq!(
+            lock.artifact_for(SdkTarget::LinuxX64, SdkPackage::MediaBridge)
+                .map(|a| a.filename.as_str()),
+            Some("aoidos-sdk-media-bridge-linux-x64.tar.gz")
+        );
+        assert!(
+            lock.artifact_for(SdkTarget::LinuxX64, SdkPackage::LibAss)
+                .is_none()
+        );
+        assert!(
+            lock.artifact_for(SdkTarget::WinX64, SdkPackage::Ffmpeg)
+                .is_none()
+        );
+        assert_eq!(
+            lock.artifacts_for(SdkTarget::LinuxX64).count(),
+            2,
+            "应保留同一目标平台的多个组件条目"
+        );
+        assert_eq!(
+            SdkPackage::MediaBridge.archive_filename(SdkTarget::WinX64),
+            "aoidos-sdk-media-bridge-win-x64.zip"
+        );
 
         let wrong_abi = "sdk_version = \"0.2.0\"\nabi_major = 2\n";
         assert!(matches!(
@@ -193,17 +222,25 @@ mod tests {
         ));
 
         let unsupported_target = format!(
-            "sdk_version = \"0.1.0\"\nabi_major = 1\n[media.macos-x64]\nfilename = \"x\"\nsha256 = \"{digest}\"\n"
+            "sdk_version = \"1.0.0\"\nabi_major = 1\n[media.macos-x64.ffmpeg]\nfilename = \"x\"\nsha256 = \"{digest}\"\n"
         );
         assert!(matches!(
             SdkLock::parse(&unsupported_target),
             Err(MediaError::UnsupportedTarget(_))
         ));
 
+        let unsupported_package = format!(
+            "sdk_version = \"1.0.0\"\nabi_major = 1\n[media.linux-x64.unknown]\nfilename = \"x\"\nsha256 = \"{digest}\"\n"
+        );
+        assert!(matches!(
+            SdkLock::parse(&unsupported_package),
+            Err(MediaError::UnsupportedPackage(_))
+        ));
+
         // 未知表节中的同名键不得覆盖顶层 sdk_version / abi_major
         let with_other_section = format!(
             r#"
-            sdk_version = "0.1.0"
+            sdk_version = "1.0.0"
             abi_major = 1
 
             [asr.linux-x64]
@@ -217,15 +254,32 @@ mod tests {
             Ok(v) => v,
             Err(err) => panic!("包含非 media 表节的清单解析失败：{err}"),
         };
-        assert_eq!(parsed.sdk_version, "0.1.0");
+        assert_eq!(parsed.sdk_version, "1.0.0");
         assert_eq!(parsed.abi_major, 1);
 
         // 空 filename 应被拒绝
         let empty_filename = format!(
-            "sdk_version = \"0.1.0\"\nabi_major = 1\n[media.linux-x64]\nfilename = \"\"\nsha256 = \"{digest}\"\n"
+            "sdk_version = \"1.0.0\"\nabi_major = 1\n[media.linux-x64.ffmpeg]\nfilename = \"\"\nsha256 = \"{digest}\"\n"
         );
         assert!(matches!(
             SdkLock::parse(&empty_filename),
+            Err(MediaError::InvalidSdkLock(_))
+        ));
+
+        // 组件归档名必须与目标平台和扩展名匹配，避免误锁旧组合包或其他平台产物。
+        let wrong_filename = format!(
+            "sdk_version = \"1.0.0\"\nabi_major = 1\n[media.linux-x64.ffmpeg]\nfilename = \"aoidos-sdk-media-linux-x64.tar.gz\"\nsha256 = \"{digest}\"\n"
+        );
+        assert!(matches!(
+            SdkLock::parse(&wrong_filename),
+            Err(MediaError::InvalidSdkLock(_))
+        ));
+
+        let missing_package = format!(
+            "sdk_version = \"1.0.0\"\nabi_major = 1\n[media.linux-x64]\nfilename = \"aoidos-sdk-media-linux-x64.tar.gz\"\nsha256 = \"{digest}\"\n"
+        );
+        assert!(matches!(
+            SdkLock::parse(&missing_package),
             Err(MediaError::InvalidSdkLock(_))
         ));
 
@@ -247,7 +301,13 @@ mod tests {
         assert_eq!(macos.shared_library_filename("ass"), "libass.dylib");
 
         let win = SdkRuntimeLayout::new(Path::new("C:/sdk"), HostOs::Windows);
-        assert_eq!(win.shared_library_filename("avformat"), "avformat.dll");
+        assert_eq!(win.shared_library_filename("avformat"), "avformat-61.dll");
+        assert_eq!(win.shared_library_filename("ass"), "ass-9.dll");
+        assert_eq!(win.shared_library_filename("fribidi"), "fribidi-0.dll");
+        assert_eq!(
+            win.shared_library_filename("aoidos_ffmpeg_bridge"),
+            "aoidos_ffmpeg_bridge.dll"
+        );
     }
 
     #[test]

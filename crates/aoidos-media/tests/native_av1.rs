@@ -1,7 +1,8 @@
 //! 通过安全解码入口验证 SDK 的 AV1 软件解码与 RGBA8 ABI。
 //!
 //! 将 `AOIDOS_AV1_FIXTURE_DIR` 指向 SDK 仓库的 `media-bridge/tests/fixtures` 后，
-//! 将 `AOIDOS_SDK_MEDIA_LIB_DIR` 指向解包后的媒体 SDK 的链接库目录，
+//! 将 `AOIDOS_SDK_DIR` 指向由 v1.0.0 `ffmpeg` 与 `media-bridge` 组件归档组装的前缀，
+//! 或把 `AOIDOS_SDK_MEDIA_LIB_DIR` 直接指向该前缀的链接库目录，
 //! 并通过平台的动态库搜索路径找到运行时库（Linux 为 `LD_LIBRARY_PATH`）。
 //! 运行 `cargo test --locked -p aoidos-media --features native-ffmpeg --test native_av1 -- --ignored`。
 
@@ -14,7 +15,7 @@ use aoidos_media::{
 };
 
 #[test]
-#[ignore = "需要 aoidos-sdk v0.1.3 或更新的原生媒体库及 SDK AV1 样片"]
+#[ignore = "需要 aoidos-sdk v1.0.0 或更新的组件化原生媒体库及 SDK AV1 样片"]
 fn decodes_av1_in_software_and_seeks_after_eof() -> Result<(), Box<dyn std::error::Error>> {
     let fixtures = std::env::var_os("AOIDOS_AV1_FIXTURE_DIR")
         .map(PathBuf::from)
