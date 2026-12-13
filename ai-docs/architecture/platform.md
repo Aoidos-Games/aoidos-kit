@@ -13,7 +13,7 @@
 | `text` | `normalize_line_endings` | 将 `\r\n` 与孤立 `\r` 统一规范化为 `\n`；输入为纯 LF 时返回 `Cow::Borrowed` 零分配。 |
 | `dirs` | `config_dir`、`data_dir`、`cache_dir`、`config_dir_for`、`data_dir_for`、`cache_dir_for` | 按三平台规范解析应用配置、数据与缓存目录；提供纯内存可注入查询函数以支持确定性单测与 Miri。 |
 
-`FileLock::acquire` 通过操作系统锁定专用文件，文件句柄关闭或持有进程退出时释放锁。锁文件保留在原处，确保后续调用锁定同一个文件。
+`FileLock::acquire` 通过操作系统锁定专用文件，并在销毁时显式解锁，避免并发启动的子进程因短暂继承文件描述符而延长锁的持有时间。若解锁失败，操作系统仍可在最后一个共享句柄关闭时释放锁。锁文件保留在原处，确保后续调用锁定同一个文件。
 
 `run_with_timeout` 使用同一截止时间判断进程状态并限制轮询等待，超时后尝试清理子进程树。
 

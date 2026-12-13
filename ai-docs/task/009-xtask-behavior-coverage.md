@@ -20,8 +20,8 @@
 
 | 环境或命令 | 预期 | 实际结果 |
 | --- | --- | --- |
-| `cargo quality` | 格式、分层、Clippy、测试、hook 构建通过 | 默认 113 项通过，其中两个工程包集成测试 19 项。平台与工程库全 feature 单测分别通过 33、32 项 |
-| `cargo coverage` | 工作区超过 85% | 2183/3160（69.1%）→ 3059/3294（92.9%）。aoidos-xtask 从 58.7% 到 95.7%（1364/1425），xtask 从 26.4% 到 87.7%（178/203） |
+| `cargo quality` | 格式、分层、Clippy、测试、hook 构建通过 | 默认 114 项通过，其中两个工程包集成测试 19 项。平台与工程库全 feature 单测分别通过 34、32 项 |
+| `cargo coverage` | 工作区超过 85% | 2183/3160（69.1%）→ 3077/3312（92.9%）。aoidos-xtask 从 58.7% 到 95.7%（1369/1430），xtask 从 26.4% 到 87.7%（178/203） |
 | `cargo ub-check`、`cargo dependency-audit` | Miri 与依赖审计通过 | 76 项通过。审计通过，保留 Windows 依赖重复版本与未命中许可警告 |
 | `actionlint`、Python scope 单测 | 工作流与选包逻辑有效 | 通过，Python 7 项 |
 | SDK v1.0.0 macOS arm64 | 校验六个归档并启用全部媒体 feature | 单测 27 项和原生集成 5 项通过 |
@@ -34,3 +34,7 @@
 ### Windows 崩溃日志回归
 
 在独立子进程安装并核对系统登记的 SEH 过滤器，使用合成异常记录调用已核对的本模块回调。父进程核验日志异常码、子进程 PID、标准错误中的路径，子进程核验保留系统处置的返回值。仅修改测试，不触发真实 WER 对话框。macOS 复跑 `cargo quality` 通过，`cargo clippy --locked -p aoidos-platform --target x86_64-pc-windows-msvc --tests --features crash-reporting -- -D warnings` 通过，实际执行由 Windows CI 验证。
+
+### PR #10 首轮 CI 回归
+
+Linux 并发测试发现锁销毁后立即重取超时。用副本描述符仍打开的场景保护显式解锁，不改变零等待语义。Windows 选包测试发现规范化根路径和 Cargo 路径前缀不同，现仅在选包比较时统一扩展盘符与 UNC 前缀，并验证包目录和外置入口。保留原有三项真实工作区测试。分领域检查后明确最后一个共享句柄关闭时的释放语义。

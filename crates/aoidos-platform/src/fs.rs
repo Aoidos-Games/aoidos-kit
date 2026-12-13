@@ -167,10 +167,10 @@ pub fn remove_dir_all_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-/// 进程间独占文件锁。文件句柄关闭时由操作系统释放锁，锁文件保留供之后使用。
+/// 进程间独占文件锁。销毁时显式解锁，锁文件保留供之后使用。
 #[derive(Debug)]
 pub struct FileLock {
-    _file: fs::File,
+    file: fs::File,
 }
 
 impl FileLock {
@@ -191,7 +191,7 @@ impl FileLock {
 
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Self { _file: file }),
+                Ok(()) => return Ok(Self { file }),
                 Err(fs::TryLockError::WouldBlock) => {}
                 Err(fs::TryLockError::Error(error)) => return Err(error),
             }
@@ -205,6 +205,14 @@ impl FileLock {
             io::ErrorKind::TimedOut,
             format!("等待文件锁超时：{}", path.display()),
         ))
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // 并发启动的子进程可能暂时继承同一文件描述符；显式解锁确保句柄副本不会延长锁生命周期。
+        // 若解锁失败，操作系统仍可在最后一个共享句柄关闭时释放锁。
+        let _ = self.file.unlock();
     }
 }
 
@@ -377,6 +385,21 @@ mod tests {
         drop(lock);
         assert_eq!(fs::read(&path).expect("marker remains"), b"existing marker");
         let _released = FileLock::acquire(&path, Duration::ZERO).expect("reacquire marker");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_lock_drop_unlocks_while_a_cloned_descriptor_remains_open() {
+        let scratch = new_scratch();
+        let path = scratch.0.join("cloned.lock");
+        let lock = FileLock::acquire(&path, Duration::ZERO).expect("acquire lock");
+        let duplicate = lock.file.try_clone().expect("clone lock descriptor");
+
+        drop(lock);
+
+        let _released = FileLock::acquire(&path, Duration::ZERO)
+            .expect("explicit unlock releases lock while duplicate remains open");
+        drop(duplicate);
     }
 
     #[test]
