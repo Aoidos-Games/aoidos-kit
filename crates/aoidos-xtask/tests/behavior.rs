@@ -164,6 +164,70 @@ fn staging_cleans_up_and_install_lock_can_be_reacquired() -> Result {
 }
 
 #[test]
+fn staging_isolates_concurrent_attempts_and_cleans_interrupted_staging() -> Result {
+    let root = tools::Staging::create(&std::env::temp_dir(), "aoidos interrupted install")?;
+    let earlier = tools::Staging::create(root.path(), "same-tool")?;
+    let earlier_path = earlier.path().to_path_buf();
+    fs::write(earlier.path().join("in-progress"), b"partial")?;
+
+    let retry = tools::Staging::create(root.path(), "same-tool")?;
+    let retry_path = retry.path().to_path_buf();
+    assert_ne!(earlier_path, retry_path);
+
+    let installed = root.path().join("same-tool");
+    fs::write(retry.path().join(".complete"), b"verified")?;
+    fs::rename(retry.path(), &installed)?;
+    drop(retry);
+
+    assert_eq!(fs::read(earlier.path().join("in-progress"))?, b"partial");
+    assert_eq!(fs::read(installed.join(".complete"))?, b"verified");
+    assert!(!retry_path.exists());
+
+    drop(earlier);
+    assert!(!earlier_path.exists());
+    assert_eq!(fs::read(installed.join(".complete"))?, b"verified");
+    Ok(())
+}
+
+#[test]
+fn staging_failure_preserves_previous_install_and_cleans_up_before_retry() -> Result {
+    let root = tools::Staging::create(&std::env::temp_dir(), "aoidos 工具")?;
+    let installed = root.path().join("install");
+    fs::create_dir_all(&installed)?;
+    fs::write(installed.join("previous"), "old installation")?;
+
+    let staging = tools::Staging::create(root.path(), "install")?;
+    let staging_path = staging.path().to_path_buf();
+    let error = staging
+        .publish(&installed, |directory| {
+            fs::write(directory.join("partial.zip"), b"incomplete download")?;
+            Err("simulated preparation failure".into())
+        })
+        .err()
+        .ok_or("failed preparation was unexpectedly accepted")?;
+    assert!(
+        error.to_string().contains("simulated preparation failure"),
+        "actual error: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(installed.join("previous"))?,
+        "old installation"
+    );
+    assert!(!staging_path.exists());
+
+    let retry = tools::Staging::create(root.path(), "install")?;
+    let retry_path = retry.path().to_path_buf();
+    retry.publish(&installed, |directory| {
+        fs::write(directory.join(".complete"), b"hi")?;
+        Ok(())
+    })?;
+    assert_eq!(fs::read(installed.join(".complete"))?, b"hi");
+    assert!(!installed.join("previous").exists());
+    assert!(!retry_path.exists());
+    Ok(())
+}
+
+#[test]
 fn tool_install_reuses_an_existing_cached_executable() -> Result {
     let fixture = tools::Staging::create(&std::env::temp_dir(), "tool-cache")?;
     let project = Project::from_root(fixture.path().to_path_buf());

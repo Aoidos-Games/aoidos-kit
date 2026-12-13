@@ -31,10 +31,12 @@ pub struct LayerSpec {
 pub struct LayeringPolicy {
     /// 工作区全部成员的分层登记表；未登记的成员将直接报错。
     pub layers: &'static [LayerSpec],
-    /// 仅允许 `rank > max_engine_free_rank`（或列入 `engine_adapters`）的成员依赖的引擎前缀。
+    /// 仅允许 `rank > max_engine_free_rank` 且列入 `engine_adapters` 的成员依赖的引擎前缀。
     pub forbidden_engine_prefixes: &'static [&'static str],
     /// 不允许依赖上述引擎前缀的最大层级（含）。
     pub max_engine_free_rank: u8,
+    /// 允许直接依赖上述引擎前缀的适配器包名白名单（仍须满足 `rank > max_engine_free_rank`）。
+    pub engine_adapters: &'static [&'static str],
     /// 禁止被任何 `aoidos-*` crate 反向依赖的产品前缀（如 `historia-`、`echo-`）。
     pub forbidden_product_prefixes: &'static [&'static str],
 }
@@ -50,11 +52,31 @@ struct Member<'a> {
 /// # Errors
 /// 存在未登记成员、同级/反向/未登记 workspace 边或违规外部依赖时返回详细诊断。
 pub fn check(project: &Project, policy: &LayeringPolicy) -> crate::Result {
-    let metadata = WorkspaceMetadata::load_no_deps(project)?;
+    check_with_lock(project, policy, false)
+}
+
+/// 以 `--locked` 加载当前工作区的 Cargo 元数据并按 [`LayeringPolicy`] 执行分层与外部依赖检查。
+///
+/// # Errors
+/// `Cargo.lock` 过期、存在未登记成员、同级/反向/未登记 workspace 边或违规外部依赖时返回详细诊断。
+pub fn check_locked(project: &Project, policy: &LayeringPolicy) -> crate::Result {
+    check_with_lock(project, policy, true)
+}
+
+fn check_with_lock(project: &Project, policy: &LayeringPolicy, locked: bool) -> crate::Result {
+    let metadata = if locked {
+        WorkspaceMetadata::load_no_deps_locked(project)?
+    } else {
+        WorkspaceMetadata::load_no_deps(project)?
+    };
     let validate = |error| format!("Cargo 分层检查失败：\n{error}");
     let members = map_workspace_members(metadata, policy.layers).map_err(validate)?;
     if validate_declared_edges(&members, policy).map_err(validate)? {
-        let resolved = metadata::load_raw(project, "--all-features")?;
+        let resolved = if locked {
+            metadata::load_raw_locked(project, "--all-features")?
+        } else {
+            metadata::load_raw(project, "--all-features")?
+        };
         validate_resolved_edges(&members, &resolved).map_err(validate)?;
     }
     Ok(())
@@ -211,6 +233,8 @@ fn direct_dependency_violation(
         "aoidos-* crate 禁止反向依赖产品或业务层 crate"
     } else if source.rank <= policy.max_engine_free_rank && is_forbidden_engine {
         "底层基础与核心 crate 禁止依赖渲染/UI/媒体引擎框架"
+    } else if is_forbidden_engine && !policy.engine_adapters.contains(&source.package) {
+        "只有登记的引擎适配器 crate 可直接依赖渲染/UI/媒体引擎框架"
     } else {
         return None;
     };
@@ -296,6 +320,7 @@ mod tests {
         ],
         forbidden_engine_prefixes: &["bevy", "slint", "wgpu", "ffmpeg-next"],
         max_engine_free_rank: 3,
+        engine_adapters: &[],
         forbidden_product_prefixes: &["historia-", "echo-"],
     };
 

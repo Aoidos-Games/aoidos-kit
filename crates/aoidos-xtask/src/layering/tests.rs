@@ -28,12 +28,19 @@ const LAYERS: &[LayerSpec] = &[
         allowed: &["aoidos-foundation"],
         zero_required_dependencies: false,
     },
+    LayerSpec {
+        package: "xtask",
+        rank: 5,
+        allowed: &["aoidos-foundation"],
+        zero_required_dependencies: false,
+    },
 ];
 
 const POLICY: LayeringPolicy = LayeringPolicy {
     layers: LAYERS,
     forbidden_engine_prefixes: &["bevy", "ffmpeg-next"],
     max_engine_free_rank: 3,
+    engine_adapters: &["consumer"],
     forbidden_product_prefixes: &["historia-", "echo-"],
 };
 
@@ -160,6 +167,25 @@ fn direct_dependency_redlines_check_prefix_boundaries_and_dependency_kind() -> R
         direct_dependency_violation(&LAYERS[2], &dependency("bevy", None), &POLICY),
         None
     );
+
+    let xtask = &LAYERS[3];
+    for forbidden in ["bevy", "bevy_math", "bevy-math"] {
+        let error = direct_dependency_violation(xtask, &dependency(forbidden, None), &POLICY)
+            .ok_or_else(|| format!("non-adapter L5 xtask should reject {forbidden}"))?;
+        assert!(
+            error.contains(forbidden) && error.contains("只有登记的引擎适配器 crate"),
+            "{error}"
+        );
+    }
+
+    // 即使错误地将低层级包列入 engine_adapters，max_engine_free_rank 红线仍然优先拦截。
+    let misconfigured = LayeringPolicy {
+        engine_adapters: &["aoidos-foundation"],
+        ..POLICY
+    };
+    let error = direct_dependency_violation(&LAYERS[1], &dependency("bevy", None), &misconfigured)
+        .ok_or_else(|| "low-rank crate must remain engine-free".to_owned())?;
+    assert!(error.contains("底层基础与核心 crate"), "{error}");
     Ok(())
 }
 

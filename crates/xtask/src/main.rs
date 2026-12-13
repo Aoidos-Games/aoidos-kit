@@ -49,6 +49,7 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
     ],
     forbidden_engine_prefixes: &["bevy", "slint", "wgpu", "ffmpeg-next"],
     max_engine_free_rank: 3,
+    engine_adapters: &[],
     forbidden_product_prefixes: &["historia-", "echo-"],
 };
 

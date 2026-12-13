@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -11,6 +12,8 @@ use crate::metadata::{self, WorkspaceMetadata};
 use crate::paths::{self, Project};
 use crate::tools::{CARGO_DENY, LLVM_COV, NIGHTLY, install_lock};
 use crate::{Result, command};
+
+const TOOLCHAIN_INSTALL_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Miri 检查目标配置。
 #[derive(Clone, Copy, Debug)]
@@ -26,14 +29,31 @@ pub struct MiriSpec<'a> {
 /// # Errors
 /// 工具安装失败或存在审计违规时返回错误。
 pub fn dependency_audit(project: &Project, config_path: &str) -> Result {
+    dependency_audit_with_lock(project, config_path, false)
+}
+
+/// 以 `--locked` 按 `deny.toml` 执行 `cargo-deny` 依赖审计（RustSec 公告、许可证与来源）。
+///
+/// # Errors
+/// `Cargo.lock` 过期、工具安装失败或存在审计违规时返回错误。
+pub fn dependency_audit_locked(project: &Project, config_path: &str) -> Result {
+    dependency_audit_with_lock(project, config_path, true)
+}
+
+fn dependency_audit_with_lock(project: &Project, config_path: &str, locked: bool) -> Result {
     let tool = CARGO_DENY.install(project)?;
-    command::run(project.command(tool).args([
+    let mut cmd = project.command(tool);
+    if locked {
+        cmd.arg("--locked");
+    }
+    cmd.args([
         "--all-features",
         "--config",
         config_path,
         "check",
         "--hide-inclusion-graph",
-    ]))
+    ]);
+    command::run(&mut cmd)
 }
 
 /// 使用锁定的 nightly 工具链在独立 sysroot 上运行 Miri 单元测试。
@@ -41,6 +61,18 @@ pub fn dependency_audit(project: &Project, config_path: &str) -> Result {
 /// # Errors
 /// 工具链组件安装、sysroot 构建或任一 Miri 用例失败时返回错误。
 pub fn miri(project: &Project, spec: &MiriSpec<'_>) -> Result {
+    miri_with_lock(project, spec, false)
+}
+
+/// 使用锁定的 nightly 工具链并以 `--locked` 在独立 sysroot 上运行 Miri 单元测试。
+///
+/// # Errors
+/// `Cargo.lock` 过期、工具链组件安装、sysroot 构建或任一 Miri 用例失败时返回错误。
+pub fn miri_locked(project: &Project, spec: &MiriSpec<'_>) -> Result {
+    miri_with_lock(project, spec, true)
+}
+
+fn miri_with_lock(project: &Project, spec: &MiriSpec<'_>, locked: bool) -> Result {
     ensure_rustup_components(project, NIGHTLY, &["miri", "rust-src"])?;
     let sysroot = project.cache().join("miri-sysroot").join(NIGHTLY);
     let miri_command = || {
@@ -63,6 +95,9 @@ pub fn miri(project: &Project, spec: &MiriSpec<'_>) -> Result {
     if !spec.lib_packages.is_empty() {
         let mut lib_cmd = miri_command();
         lib_cmd.arg("test");
+        if locked {
+            lib_cmd.arg("--locked");
+        }
         for package in spec.lib_packages {
             lib_cmd.args(["-p", package]);
         }
@@ -72,7 +107,11 @@ pub fn miri(project: &Project, spec: &MiriSpec<'_>) -> Result {
 
     for &(package, bin) in spec.bin_targets {
         let mut bin_cmd = miri_command();
-        bin_cmd.args(["test", "-p", package, "--bin", bin]);
+        bin_cmd.arg("test");
+        if locked {
+            bin_cmd.arg("--locked");
+        }
+        bin_cmd.args(["-p", package, "--bin", bin]);
         command::run(&mut bin_cmd)?;
     }
     Ok(())
@@ -123,7 +162,7 @@ pub fn sanitize(project: &Project, packages: &[&str], locked: bool) -> Result {
 /// `llvm-tools` / `cargo-llvm-cov` 安装失败或报告解析失败时返回错误。
 pub fn coverage(project: &Project, baseline_pct: f64) -> Result {
     let _lock = install_lock(project, "coverage")?;
-    let toolchain = active_toolchain(project)?;
+    let toolchain = project.active_rust_toolchain()?;
     ensure_rustup_components(project, &toolchain, &["llvm-tools"])?;
     let tool = LLVM_COV.install(project)?;
 
@@ -178,21 +217,32 @@ fn retain_coverage_targets(
     Ok(excluded)
 }
 
-fn active_toolchain(project: &Project) -> Result<String> {
-    let output = command::output(
-        project
-            .command("rustup")
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .args(["show", "active-toolchain"]),
-    )?;
-    String::from_utf8(output.stdout)?
-        .split_whitespace()
-        .next()
-        .map(str::to_owned)
-        .ok_or_else(|| "找不到当前工作区的 Rust 工具链".into())
-}
+/// 确保指定 Rust 工具链已安装所需 `rustup` 组件；已全部安装时直接跳过网络同步。
+///
+/// 使用仓库级互斥锁避免并发安装竞争，并在缺失组件时带超时执行 `rustup toolchain install`。
+///
+/// # Errors
+/// 获取组件安装锁超时、安装超时或 `rustup` 执行失败时返回错误。
+pub fn ensure_rustup_components(project: &Project, toolchain: &str, components: &[&str]) -> Result {
+    let _lock = install_lock(project, "rustup-components")?;
+    if let Ok(output) = command::output(project.command("rustup").args([
+        "component",
+        "list",
+        "--installed",
+        "--toolchain",
+        toolchain,
+    ])) {
+        let available = String::from_utf8(output.stdout)?;
+        if components.iter().all(|component| {
+            available.lines().any(|line| {
+                line.strip_prefix(component)
+                    .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-'))
+            })
+        }) {
+            return Ok(());
+        }
+    }
 
-fn ensure_rustup_components(project: &Project, toolchain: &str, components: &[&str]) -> Result {
     let mut cmd = project.command("rustup");
     cmd.env_remove("RUSTUP_TOOLCHAIN").args([
         "toolchain",
@@ -205,7 +255,7 @@ fn ensure_rustup_components(project: &Project, toolchain: &str, components: &[&s
     for component in components {
         cmd.args(["--component", component]);
     }
-    command::run(&mut cmd)
+    command::timed(&mut cmd, TOOLCHAIN_INSTALL_TIMEOUT)
 }
 
 /// 纯函数汇总 LLVM JSON 覆盖率报告中的按包与全仓行覆盖率。

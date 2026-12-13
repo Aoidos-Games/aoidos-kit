@@ -7,7 +7,7 @@ use std::process::Command;
 
 use aoidos_platform::same_canonical_path;
 
-use crate::Result;
+use crate::{Result, command};
 
 /// 折叠路径中的 `.` 与 `..` 片段而不访问文件系统。
 pub fn normalize_path(path: &Path) -> PathBuf {
@@ -118,6 +118,23 @@ impl Project {
     /// 构造运行于工作区根目录的 `cargo` 命令。
     pub fn cargo(&self) -> Command {
         self.command("cargo")
+    }
+
+    /// 查询当前工作区生效的 Rust 工具链名称（通过 `rustup show active-toolchain`）。
+    ///
+    /// # Errors
+    /// `rustup` 执行失败或输出为空时返回错误。
+    pub fn active_rust_toolchain(&self) -> Result<String> {
+        let output = command::output(
+            self.command("rustup")
+                .env_remove("RUSTUP_TOOLCHAIN")
+                .args(["show", "active-toolchain"]),
+        )?;
+        String::from_utf8(output.stdout)?
+            .split_whitespace()
+            .next()
+            .map(str::to_owned)
+            .ok_or_else(|| "找不到当前工作区的 Rust 工具链".into())
     }
 }
 
