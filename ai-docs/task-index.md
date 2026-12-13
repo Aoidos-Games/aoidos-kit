@@ -32,3 +32,4 @@
 | 008 | [锁文件校验与工作区验证](task/008-workspace-health.md) | `done` | 006、007 | SDK 锁文件拒绝歧义输入，验证目标由 Cargo 派生，新增原生媒体 CI、崩溃日志和原子替换回归 |
 | 009 | [工程命令行为与工作区覆盖率](task/009-xtask-behavior-coverage.md) | `done` | 008 | 验证工具调度、失败恢复、Git hook 与变更范围，默认工作区行覆盖率超过 85% |
 | 010 | [下载校验与工程命令回归](task/010-download-and-cli-regressions.md) | `done` | 009 | 离线验证摘要失败保护、缓存复用和 Cargo 参数语义 |
+| 011 | [统一委派职责与独立评审条件](task/011-review-routing.md) | `done` | 无 | 区分验证与评审，明确子代理权限和豁免依据 |
