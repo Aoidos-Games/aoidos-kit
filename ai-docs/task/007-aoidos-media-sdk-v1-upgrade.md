@@ -1,6 +1,6 @@
 # 007 — `aoidos-media` 对接 `aoidos-sdk` v1.0.0
 
-- 状态：`implemented`
+- 状态：`done`
 - 依赖：[005 `aoidos-media` 纯 C FFI 隔离](005-aoidos-media-ffi-boundary.md)
 - 上游：[aoidos-sdk v1.0.0](https://github.com/Aoidos-Games/aoidos-sdk/releases/tag/v1.0.0)，源码标签 `b2fa0e5184f52c59ce43057269cc22ff520ea9ee`
 
@@ -35,6 +35,10 @@
 
 独立只读评审首轮得分 92/100，无阻塞问题；补充 Linux Fontconfig 说明、相对时间差与可见像素断言、完整迁移清单及 Windows DLL 映射后，复核得分 100/100，未发现新问题。
 
+## 验收结论
+
+[PR #9](https://github.com/Aoidos-Games/aoidos-kit/pull/9) 已合入组件化迁移。[主分支原生作业](https://github.com/Aoidos-Games/aoidos-kit/actions/runs/49124202009/job/151112124606) 校验六个正式归档后，在 macOS arm64 通过 27 项单测与 5 项原生回归。Linux 和 Windows 的原生动态库运行未在该作业验证。
+
 ## 迁移说明
 
 公开 API 对照：
@@ -60,4 +64,4 @@ Linux x64 的 `native-libass` 还需要系统 `libfontconfig1` 与可用字体�
 
 ## 下游影响
 
-`aoidos-echo` 当前仍锁定旧 Kit revision，其 `crates/xtask/src/fetch_sdk.rs` 使用 `SdkLock::media_for` 并按组合包解压。消费仓升级 Kit revision 时需同步改用 `artifact_for` / `artifacts_for`、组件化 `sdk-lock.toml` 与合并前缀布局；本任务不修改消费仓。
+本次核对的 `aoidos-echo` 工作副本仍使用旧接口，其 `crates/xtask/src/fetch_sdk.rs` 使用 `SdkLock::media_for` 并按组合包解压。消费仓升级 Kit revision 时需同步改用 `artifact_for` / `artifacts_for`、组件化 `sdk-lock.toml` 与合并前缀布局；本任务不修改消费仓。
