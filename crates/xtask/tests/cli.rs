@@ -97,7 +97,12 @@ mod unix {
         fs::write(
             &cargo,
             r#"#!/bin/sh
-echo "$*" >> "$CASE/trace"
+if [ "$1" = test ]; then
+    printf '%s\000' "$@" >> "$CASE/trace"
+    printf '\n' >> "$CASE/trace"
+else
+    echo "$*" >> "$CASE/trace"
+fi
 case "$1" in
     metadata) /bin/cat "$CASE/metadata" ;;
     build) echo '{"reason":"compiler-artifact","target":{"name":"kit-git-hook"},"executable":"hook"}' ;;
@@ -116,6 +121,28 @@ esac
             .env("PATH", temp.path())
             .env_remove("FAIL");
         cmd
+    }
+
+    // 用 NUL 保留真实参数边界，允许开关重排，但 -p 必须与包名相邻。
+    fn test_commands(log: &str) -> impl Iterator<Item = &str> {
+        log.lines().filter_map(|line| line.strip_prefix("test\0"))
+    }
+
+    fn feature_test_package(command: &str) -> &str {
+        let mut args = command.split_terminator('\0');
+        let mut flags = Vec::new();
+        let mut package = None;
+        while let Some(arg) = args.next() {
+            if arg == "-p" {
+                assert!(package.is_none(), "重复 -p 参数：{command:?}");
+                package = args.next();
+            } else {
+                flags.push(arg);
+            }
+        }
+        flags.sort_unstable();
+        assert_eq!(flags, ["--all-features", "--locked"], "{command:?}");
+        package.unwrap_or_else(|| panic!("缺少 -p 包名：{command:?}"))
     }
 
     #[test]
@@ -138,14 +165,11 @@ esac
         let result = cli(&temp).arg("quality").output()?;
         assert!(result.status.success(), "{result:?}");
         let log = fs::read_to_string(trace)?;
-        let tests: Vec<_> = log
-            .lines()
-            .filter(|line| line.starts_with("test "))
-            .collect();
-        assert_eq!(tests.first(), Some(&"test --workspace"));
-        assert!(tests.contains(&"test --locked -p aoidos-platform --all-features"));
-        assert!(tests.contains(&"test --locked -p aoidos-xtask --all-features"));
-        assert!(!log.contains("-p aoidos-media --all-features"));
+        let mut tests = test_commands(&log);
+        assert_eq!(tests.next(), Some("--workspace\0"));
+        let mut feature_packages: Vec<_> = tests.map(feature_test_package).collect();
+        feature_packages.sort_unstable();
+        assert_eq!(feature_packages, ["aoidos-platform", "aoidos-xtask"]);
         assert!(log.contains("build --package xtask --bin kit-git-hook"));
         Ok(())
     }
@@ -164,11 +188,8 @@ esac
             assert!(output.status.success(), "{args}: {output:?}");
         }
         let trace = fs::read_to_string(temp.path().join("trace"))?;
-        let tests: Vec<_> = trace
-            .lines()
-            .filter(|line| line.starts_with("test "))
-            .collect();
-        assert_eq!(tests, ["test --locked -p aoidos-platform --all-features"]);
+        let packages: Vec<_> = test_commands(&trace).map(feature_test_package).collect();
+        assert_eq!(packages, ["aoidos-platform"]);
         assert_eq!(trace.matches("clippy --workspace").count(), 1);
         assert!(trace.contains("build --package xtask --bin kit-git-hook"));
         assert!(trace.ends_with("fmt --all\n"));
@@ -184,7 +205,7 @@ esac
         assert_eq!(output.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&output.stderr).contains("未知 workspace 包：typo"));
         let log = fs::read_to_string(temp.path().join("trace"))?;
-        assert!(!log.lines().any(|line| line.starts_with("test ")), "{log}");
+        assert!(test_commands(&log).next().is_none(), "{log}");
         Ok(())
     }
 
@@ -219,7 +240,7 @@ esac
             log.contains("clippy -p aoidos-foundation --all-targets -- -D warnings"),
             "{log}"
         );
-        assert!(log.ends_with("test -p aoidos-foundation\n"), "{log}");
+        assert!(log.ends_with("test\0-p\0aoidos-foundation\0\n"), "{log}");
         Ok(())
     }
 

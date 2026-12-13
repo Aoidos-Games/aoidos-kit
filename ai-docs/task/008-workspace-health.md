@@ -1,6 +1,6 @@
 # 008 — 锁文件校验与工作区验证
 
-- 状态：`implemented`
+- 状态：`done`
 - 依赖：006、007
 
 ## 目标与范围
@@ -25,4 +25,6 @@
 
 ## 结果与剩余项
 
-分领域检查后恢复表头空白兼容，并仅对需要宿主的崩溃测试禁用 Miri。终审后补齐包内 `#[path]` 模块、`src/build.rs` 与显式库类型归属，复跑质量检查、Miri 和覆盖率。远端 GitHub Actions、Linux 与 Windows 运行结果待确认。未触发 Windows SEH 或更新外部消费仓。
+分领域检查后恢复表头空白兼容，并仅对需要宿主的崩溃测试禁用 Miri。终审后补齐包内 `#[path]` 模块、`src/build.rs` 与显式库类型归属，复跑质量检查、Miri 和覆盖率。
+
+[PR #10](https://github.com/Aoidos-Games/aoidos-kit/pull/10) 合并后，[主分支 CI](https://github.com/Aoidos-Games/aoidos-kit/actions/runs/49124202009) 的三平台工作区测试、macOS 原生媒体、Miri 及静态检查与依赖审计全部通过。Windows 回归用合成异常记录验证 SEH 过滤器注册、日志和返回值，未触发真实系统崩溃。上表保留本任务的初始测量，后续覆盖率和跨平台修复见[任务 009](009-xtask-behavior-coverage.md)。

@@ -1,6 +1,6 @@
 # 005 — `aoidos-media` 纯 C FFI 隔离与安全媒体封装
 
-- 状态：`implemented`
+- 状态：`done`
 - 依赖：`aoidos-sdk` 任务 001（原始组合媒体包）；v1.0.0 组件化发布升级见[007](007-aoidos-media-sdk-v1-upgrade.md)
 
 ## 目标与范围
@@ -25,8 +25,8 @@
 | --- | --- | --- |
 | `cargo quality` | 格式、分层检查、`clippy --all-features --all-targets -D warnings`、工作区全部单测与 hook 构建通过 | 通过（`aoidos-media` 10/10 单测通过，总计全部通过） |
 | `cargo check -p aoidos-media --all-features` | `native-ffmpeg` 与 `native-libass` 薄 `extern "C"` FFI 模块零警告编译通过 | 通过 |
-| `aoidos-sdk` v1.0.0 组件动态库实机联调 | 动态链接真实 LGPL FFmpeg 与 ISC `libass` 跑通解复用、时间线、独立片尾与 ASS 光栅化 | macOS arm64 通过；三平台归档验收见[007](007-aoidos-media-sdk-v1-upgrade.md) |
+| `aoidos-sdk` v1.0.0 组件动态库实机联调 | 动态链接真实 LGPL FFmpeg 与 ISC `libass` 跑通解复用、时间线、独立片尾与 ASS 光栅化 | macOS arm64 通过；组件归档和原生回归范围见[007](007-aoidos-media-sdk-v1-upgrade.md) |
 
 ## 结果与剩余项
 
-已完成 `crates/aoidos-media` 完整安全抽象、真实 FFmpeg 解码循环与可选纯 C FFI 隔离层（零 `cxx`、零 `libclang`），并接入工作区 `xtask` 分层策略与 `MIRI_SPEC`。SDK v1.0.0 的组件化迁移与正式原生包回归由[007](007-aoidos-media-sdk-v1-upgrade.md) 跟踪。
+[PR #6](https://github.com/Aoidos-Games/aoidos-kit/pull/6) 和 [PR #7](https://github.com/Aoidos-Games/aoidos-kit/pull/7) 已合入安全抽象、C FFI 隔离层和真实解码循环。工作区分层检查与 Miri 已覆盖该库。[主分支原生作业](https://github.com/Aoidos-Games/aoidos-kit/actions/runs/49124202009/job/151112124606) 在 macOS arm64 上验证了 FFmpeg 解码与 ASS 光栅化，组件迁移见[任务 007](007-aoidos-media-sdk-v1-upgrade.md)。

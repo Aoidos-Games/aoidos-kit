@@ -26,8 +26,9 @@
 | 002 | [`xtask` 质量入口、Git hooks 与三平台 CI 接入](task/002-ci-and-xtask-tooling.md) | `done` | 001 | `xtask`、`.githooks/hooks.rs` 与三平台 GitHub Actions（PR #1 全部 5 项检查通过并合入） |
 | 003 | [下游消费仓接入与单一权威源收口](task/003-consumer-integration.md) | `in-progress` | 002、004 | `aoidos-historia` 已完成接入与副本清理（PR #57）；待 `aoidos-echo` 落地后接入 |
 | 004 | [`aoidos-platform` 扩充与可复用 `aoidos-xtask` 抽离](task/004-reusable-xtask-and-platform-primitives.md) | `done` | 001、002 | `aoidos-platform` 新增 `cache_dir` / 原子写入 / 超时进程树清理与可选 OS FFI feature；抽离跨仓库可复用 `aoidos-xtask` 库并将 `crates/xtask` 收薄（随 PR #3/#5 合入） |
-| 005 | [`aoidos-media` 纯 C FFI 隔离与安全媒体封装](task/005-aoidos-media-ffi-boundary.md) | `implemented` | 004 | 新增 L2 `aoidos-media`（安全领域类型、`sdk-lock.toml` 解析、16kHz Mono PCM 重采样、`AssRenderer`、`MediaDecoder` 与可选 `native-ffmpeg`/`native-libass` 极薄 `extern "C"` 隔离层，零 `cxx`），通过 `cargo quality` |
+| 005 | [`aoidos-media` 纯 C FFI 隔离与安全媒体封装](task/005-aoidos-media-ffi-boundary.md) | `done` | 004 | 新增 L2 `aoidos-media`（安全领域类型、`sdk-lock.toml` 解析、16kHz Mono PCM 重采样、`AssRenderer`、`MediaDecoder` 与可选 `native-ffmpeg`/`native-libass` 极薄 `extern "C"` 隔离层，零 `cxx`），通过 `cargo quality` |
 | 006 | [平台并发与媒体缓冲复用](task/006-platform-concurrency-and-media-buffers.md) | `done` | 004、005 | 安装与下载共用系统文件锁，统一进程超时边界，PCM 支持所有权转移 |
-| 007 | [`aoidos-media` 对接 SDK v1.0.0 组件发布](task/007-aoidos-media-sdk-v1-upgrade.md) | `implemented` | 005 | 组件化 `sdk-lock.toml`、运行时前缀与归档名校验，补齐时间线、独立片尾与 `libass` 原生回归，同步媒体架构文档与 Windows DLL 映射 |
-| 008 | [锁文件校验与工作区验证](task/008-workspace-health.md) | `implemented` | 006、007 | SDK 锁文件拒绝歧义输入，验证目标由 Cargo 派生，新增原生媒体 CI、崩溃日志和原子替换回归 |
+| 007 | [`aoidos-media` 对接 SDK v1.0.0 组件发布](task/007-aoidos-media-sdk-v1-upgrade.md) | `done` | 005 | 组件化 `sdk-lock.toml`、运行时前缀与归档名校验，补齐时间线、独立片尾与 `libass` 原生回归，同步媒体架构文档与 Windows DLL 映射 |
+| 008 | [锁文件校验与工作区验证](task/008-workspace-health.md) | `done` | 006、007 | SDK 锁文件拒绝歧义输入，验证目标由 Cargo 派生，新增原生媒体 CI、崩溃日志和原子替换回归 |
 | 009 | [工程命令行为与工作区覆盖率](task/009-xtask-behavior-coverage.md) | `done` | 008 | 验证工具调度、失败恢复、Git hook 与变更范围，默认工作区行覆盖率超过 85% |
+| 010 | [下载校验与工程命令回归](task/010-download-and-cli-regressions.md) | `done` | 009 | 离线验证摘要失败保护、缓存复用和 Cargo 参数语义 |
