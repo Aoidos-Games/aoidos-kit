@@ -1,0 +1,146 @@
+# 按工具与锁定版本独立缓存已完成安装的外部质量工具；临时暂存目录不进入缓存。
+name: Cache a pinned project tool
+description: 按工具名与版本/锁文件独立恢复或保存 .toolchain/tools/<tool> 已完成安装目录
+inputs:
+  tool:
+    description: 工具目录与可执行文件名（如 cargo-deny、cargo-llvm-cov、stylua、luau-lsp、luau）
+    required: true
+  mode:
+    description: restore 或 save；仅 main 的受信触发可保存
+    required: false
+    default: restore
+  version:
+    description: 可选的显式版本标识；留空时按 lock-file + version-constant、Cargo.toml 中 aoidos-xtask rev 或 crates/aoidos-xtask/src/tools.rs 自动解析
+    required: false
+    default: ""
+  lock-file:
+    description: 可选的外部工具锁文件路径（如 crates/xtask/src/tools/lock.rs）
+    required: false
+    default: ""
+  version-constant:
+    description: 当提供 lock-file 时从中提取版本号的 Rust 常量名（如 STYLUA、LUAU_LSP、LUAU）
+    required: false
+    default: ""
+  cache-hit:
+    description: save 模式下传入 restore 的命中状态，为 true 时跳过上传
+    required: false
+    default: "false"
+outputs:
+  cache-hit:
+    description: 工具缓存是否精确命中主键
+    value: ${{ steps.restore.outputs.cache-hit }}
+  cache-primary-key:
+    description: 工具缓存使用的主键
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - id: identity
+      shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+        MODE: ${{ inputs.mode }}
+        EXPLICIT_VERSION: ${{ inputs.version }}
+        LOCK_FILE: ${{ inputs.lock-file }}
+        VERSION_CONSTANT: ${{ inputs.version-constant }}
+        CACHE_HIT: ${{ inputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        if [[ ! "$TOOL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+          printf 'Invalid tool name: %s\n' "$TOOL" >&2
+          exit 1
+        fi
+        case "$MODE" in
+          restore|save) ;;
+          *)
+            printf 'Unsupported cache mode: %s\n' "$MODE" >&2
+            exit 1
+            ;;
+        esac
+        case "$CACHE_HIT" in
+          ""|true|false) ;;
+          *)
+            printf 'Invalid cache-hit value: %s\n' "$CACHE_HIT" >&2
+            exit 1
+            ;;
+        esac
+
+        if [[ ( -n "$LOCK_FILE" && -z "$VERSION_CONSTANT" ) || ( -z "$LOCK_FILE" && -n "$VERSION_CONSTANT" ) ]]; then
+          printf 'lock-file and version-constant must be provided together (lock-file=%s, version-constant=%s)\n' \
+            "$LOCK_FILE" "$VERSION_CONSTANT" >&2
+          exit 1
+        fi
+
+        version="$EXPLICIT_VERSION"
+        if [[ -z "$version" && -n "$LOCK_FILE" && -n "$VERSION_CONSTANT" ]]; then
+          if [[ ! -f "$LOCK_FILE" ]]; then
+            printf 'Lock file not found: %s\n' "$LOCK_FILE" >&2
+            exit 1
+          fi
+          version="$(awk -F'"' -v name="$VERSION_CONSTANT" '$1 ~ ("const[[:space:]]+" name "[[:space:]]*:") {print $2; exit}' "$LOCK_FILE" | tr -d '\r')"
+          [[ "$version" =~ ^[A-Za-z0-9._+-]+$ ]] || {
+            printf 'Invalid %s version from %s (%s): %s\n' "$TOOL" "$LOCK_FILE" "$VERSION_CONSTANT" "$version" >&2
+            exit 1
+          }
+        elif [[ -z "$version" && -f "crates/aoidos-xtask/src/tools.rs" ]]; then
+          version="$(awk -v tool="$TOOL" '
+            index($0, "crate_name: \"" tool "\"") || index($0, "binary_name: \"" tool "\"") { found=1 }
+            found && /version:[[:space:]]*"/ {
+              split($0, parts, "\"")
+              print parts[2]
+              exit
+            }
+          ' crates/aoidos-xtask/src/tools.rs | tr -d '\r')"
+          [[ "$version" =~ ^[A-Za-z0-9._+-]+$ ]] || {
+            printf 'Could not resolve version for %s from crates/aoidos-xtask/src/tools.rs\n' "$TOOL" >&2
+            exit 1
+          }
+        elif [[ -z "$version" && ( "$TOOL" == "cargo-deny" || "$TOOL" == "cargo-llvm-cov" ) && -f "Cargo.toml" ]]; then
+          version="$(sed -nE 's/^aoidos-xtask[[:space:]]*=.*rev[[:space:]]*=[[:space:]]*"([0-9a-f]{7,40})".*/\1/p' Cargo.toml | head -n 1 | cut -c1-12 | tr -d '\r')"
+          [[ "$version" =~ ^[0-9a-f]{7,12}$ ]] || {
+            printf 'Invalid aoidos-xtask rev in Cargo.toml for %s: %s\n' "$TOOL" "$version" >&2
+            exit 1
+          }
+        elif [[ -z "$version" ]]; then
+          printf 'Version could not be resolved for %s: pass version or lock-file + version-constant\n' "$TOOL" >&2
+          exit 1
+        fi
+        if [[ ! "$version" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+          printf 'Invalid resolved version for %s: %s\n' "$TOOL" "$version" >&2
+          exit 1
+        fi
+
+        directory=".toolchain/tools/$TOOL/[0-9]*"
+        complete=false
+        if [[ "$MODE" == "save" ]]; then
+          shopt -s nullglob
+          for marker in ".toolchain/tools/$TOOL"/[0-9]*/.complete; do
+            if [[ -f "$marker" ]]; then
+              complete=true
+              break
+            fi
+          done
+          if [[ "$complete" != "true" ]]; then
+            for binary in ".toolchain/tools/$TOOL"/[0-9]*/bin/"$TOOL" ".toolchain/tools/$TOOL"/[0-9]*/bin/"$TOOL".exe; do
+              if [[ -f "$binary" ]]; then
+                complete=true
+                break
+              fi
+            done
+          fi
+        fi
+        printf 'version=%s\npath=%s\ncomplete=%s\n' "$version" "$directory" "$complete" >> "$GITHUB_OUTPUT"
+
+    - id: restore
+      if: ${{ inputs.mode == 'restore' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.identity.outputs.path }}
+        key: cargo-tool-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.tool }}-${{ steps.identity.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/aoidos-xtask/src/tools.rs') }}-${{ inputs.lock-file != '' && hashFiles(inputs.lock-file) || 'none' }}
+
+    - if: ${{ inputs.mode == 'save' && inputs.cache-hit != 'true' && steps.identity.outputs.complete == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.identity.outputs.path }}
+        key: cargo-tool-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.tool }}-${{ steps.identity.outputs.version }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/aoidos-xtask/src/tools.rs') }}-${{ inputs.lock-file != '' && hashFiles(inputs.lock-file) || 'none' }}

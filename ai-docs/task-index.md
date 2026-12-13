@@ -34,3 +34,4 @@
 | 010 | [下载校验与工程命令回归](task/010-download-and-cli-regressions.md) | `done` | 009 | 离线验证摘要失败保护、缓存复用和 Cargo 参数语义 |
 | 011 | [统一委派职责与独立评审条件](task/011-review-routing.md) | `done` | 无 | 区分验证与评审，明确子代理权限和豁免依据 |
 | 012 | [补齐进程树与暂存回归及 `aoidos-xtask` 锁定检查接口](task/012-xtask-locked-apis-and-tests.md) | `done` | 010、011 | 迁入孙进程树超时持锁释放测试、补齐 `Staging` 并发隔离与 `publish`、纯 Rust 跨平台诊断测试替身，并为 `layering` / `diagnostics` / `paths` 补齐 `engine_adapters`、`*_locked` 与工具链辅助接口 |
+| 013 | [分层测试规划（L1/L2）与组织级可复用 GitHub Actions](task/013-layered-ci-and-reusable-actions.md) | `done` | 004、012 | `aoidos-xtask` 拆分 L1/L2 变更规划与 `--locked` 按包执行接口，统一组织级 `.github/actions/*`，并在 `aoidos-kit` 落地 L1 → L2 并行 CI 与脚本清理 |

@@ -17,8 +17,13 @@ fn rejects_invalid_commands_before_starting_tools() -> Result {
         ("", "用法"),
         ("format --write", "未知 format 参数"),
         ("lint unknown --check", "未知 lint 参数"),
+        ("lint clippy --package", "未知 lint 参数"),
         ("hooks reset", "未知 hooks 参数"),
         ("test-plan --base", "未知参数"),
+        ("test-plan --force-full", "未知参数"),
+        ("test-plan --ci --unknown", "未知参数"),
+        ("test-rust", "未知 test-rust 参数"),
+        ("test-rust --workspace extra", "未知 test-rust 参数"),
         ("verify-changed --all", "未知参数"),
         ("quality extra", "不接受额外参数"),
         ("coverage extra", "不接受额外参数"),
@@ -106,7 +111,7 @@ fi
 case "$1" in
     metadata) /bin/cat "$CASE/metadata" ;;
     build) echo '{"reason":"compiler-artifact","target":{"name":"kit-git-hook"},"executable":"hook"}' ;;
-    fmt|clippy|test|format) [ "$1" != "$FAIL" ] || exit 37 ;;
+    fmt|clippy|test|check|format) [ "$1" != "$FAIL" ] || exit 37 ;;
     *) exit 41 ;;
 esac
 "#,
@@ -241,6 +246,152 @@ esac
             "{log}"
         );
         assert!(log.ends_with("test\0-p\0aoidos-foundation\0\n"), "{log}");
+        Ok(())
+    }
+
+    #[test]
+    fn ci_test_plan_emits_l1_l2_json_and_miri_flag() -> Result {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let temp = fixture()?;
+        let mut child = cli(&temp)
+            .args(["test-plan", "--ci"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .ok_or("missing stdin")?
+            .write_all(b"crates/aoidos-platform/src/lib.rs\n")?;
+        let output = child.wait_with_output()?;
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains("changed_files=1\n"), "{stdout}");
+        assert!(stdout.contains("full_scope=false\n"), "{stdout}");
+        assert!(
+            stdout.contains("packages_l1=[\"aoidos-platform\"]\n"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("packages_l2=[\"aoidos-media\",\"aoidos-xtask\",\"xtask\"]\n"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("miri=true\n"), "{stdout}");
+
+        let forced = cli(&temp)
+            .args(["test-plan", "--ci", "--force-full"])
+            .output()?;
+        assert!(forced.status.success(), "{forced:?}");
+        let forced_out = String::from_utf8(forced.stdout)?;
+        assert!(forced_out.contains("full_scope=true\n"), "{forced_out}");
+        assert!(forced_out.contains("packages_l1=[]\n"), "{forced_out}");
+        assert!(forced_out.contains("miri=true\n"), "{forced_out}");
+
+        // 空 stdin 回退全工作区。
+        let empty = cli(&temp)
+            .args(["test-plan", "--ci"])
+            .stdin(Stdio::null())
+            .output()?;
+        assert!(empty.status.success(), "{empty:?}");
+        let empty_out = String::from_utf8(empty.stdout)?;
+        assert!(empty_out.contains("changed_files=0\n"), "{empty_out}");
+        assert!(empty_out.contains("full_scope=true\n"), "{empty_out}");
+        assert!(empty_out.contains("miri=true\n"), "{empty_out}");
+
+        // 纯文档变更跳过 Miri 与 Rust 包。
+        let mut docs_child = cli(&temp)
+            .args(["test-plan", "--ci"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        docs_child
+            .stdin
+            .take()
+            .ok_or("missing stdin")?
+            .write_all(b"README.md\nLICENSE\n")?;
+        let docs = docs_child.wait_with_output()?;
+        assert!(docs.status.success(), "{docs:?}");
+        let docs_out = String::from_utf8(docs.stdout)?;
+        assert!(docs_out.contains("docs_only=true\n"), "{docs_out}");
+        assert!(docs_out.contains("packages=[]\n"), "{docs_out}");
+        assert!(docs_out.contains("miri=false\n"), "{docs_out}");
+        Ok(())
+    }
+
+    #[test]
+    fn locked_clippy_and_test_rust_respect_package_and_portable_features() -> Result {
+        let temp = fixture()?;
+        for args in [
+            "lint clippy --package aoidos-platform --check",
+            "lint clippy --package aoidos-media --check",
+            "test-rust aoidos-platform",
+            "test-rust aoidos-media",
+            "test-rust aoidos-platform aoidos-foundation",
+            "test-rust --workspace",
+        ] {
+            let output = cli(&temp).args(args.split_whitespace()).output()?;
+            assert!(output.status.success(), "{args}: {output:?}");
+        }
+        let trace = fs::read_to_string(temp.path().join("trace"))?;
+        assert!(
+            trace.contains("clippy --locked -p aoidos-platform --all-targets -- -D warnings"),
+            "{trace}"
+        );
+        assert!(
+            trace.contains(
+                "clippy --locked -p aoidos-platform --all-features --all-targets -- -D warnings"
+            ),
+            "{trace}"
+        );
+        assert!(
+            trace.contains("clippy --locked -p aoidos-media --all-targets -- -D warnings"),
+            "{trace}"
+        );
+        assert!(
+            !trace.contains("clippy --locked -p aoidos-media --all-features"),
+            "{trace}"
+        );
+        assert!(
+            trace.contains("check --locked --benches -p aoidos-platform"),
+            "{trace}"
+        );
+        assert!(
+            trace.contains("test\0--locked\0-p\0aoidos-platform\0\n"),
+            "{trace}"
+        );
+        assert!(
+            trace.contains("test\0--locked\0-p\0aoidos-platform\0--all-features\0\n"),
+            "{trace}"
+        );
+        assert!(
+            !trace.contains("test\0--locked\0-p\0aoidos-media\0--all-features\0\n"),
+            "{trace}"
+        );
+        assert!(
+            trace.contains("check --locked --benches -p aoidos-platform -p aoidos-foundation"),
+            "{trace}"
+        );
+        assert!(
+            trace.contains("check --locked --benches --workspace"),
+            "{trace}"
+        );
+        assert!(trace.contains("test\0--locked\0--workspace\0\n"), "{trace}");
+
+        for args in [
+            &["test-rust", "missing-pkg"][..],
+            &["lint", "clippy", "--package", "missing-pkg", "--check"][..],
+        ] {
+            let unknown = cli(&temp).args(args).output()?;
+            assert_eq!(unknown.status.code(), Some(1), "{args:?}");
+            assert!(
+                String::from_utf8_lossy(&unknown.stderr).contains("未知 workspace 包：missing-pkg"),
+                "{args:?}"
+            );
+        }
         Ok(())
     }
 

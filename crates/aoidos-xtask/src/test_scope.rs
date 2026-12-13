@@ -1,9 +1,11 @@
 //! 按变更路径与 Cargo 反向依赖闭包计算最小测试与验证范围。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use aoidos_platform::display_portable_path;
+use serde_json::{Value, json};
 
 use crate::layering::LayeringPolicy;
 use crate::metadata::WorkspaceMetadata;
@@ -19,8 +21,107 @@ pub struct ChangePlan {
     pub docs_only: bool,
     /// 是否需要复核 Git hook 编译。
     pub hooks: bool,
-    /// 直接受影响及其反向依赖闭包内的 workspace 包名集合。
+    /// 第一层直接变更受影响的 workspace 包名集合（全量回退时为空，统一交由 L2 并行）。
+    pub packages_l1: BTreeSet<String>,
+    /// 第二层反向依赖闭包中的下游 workspace 包名集合（不含 L1；全量回退时包含全部工作区包）。
+    pub packages_l2: BTreeSet<String>,
+    /// 直接受影响及其反向依赖闭包内的 workspace 包名合并视图（`packages_l1 ∪ packages_l2`）。
     pub packages: BTreeSet<String>,
+}
+
+impl ChangePlan {
+    /// 以 GitHub Actions `$GITHUB_OUTPUT` 键值格式输出变更计划。
+    ///
+    /// # Errors
+    /// 写入输出流失败时返回错误。
+    pub fn write_github_outputs(&self, mut output: impl Write) -> Result {
+        writeln!(output, "full_scope={}", self.full_scope)?;
+        writeln!(output, "docs_only={}", self.docs_only)?;
+        writeln!(output, "hooks={}", self.hooks)?;
+        writeln!(output, "packages={}", json_array(&self.packages))?;
+        writeln!(output, "packages_l1={}", json_array(&self.packages_l1))?;
+        writeln!(output, "packages_l2={}", json_array(&self.packages_l2))?;
+        Ok(())
+    }
+
+    /// 将增量验证计划序列化为紧凑 JSON 对象，供 CI 或下游工具复用。
+    ///
+    /// # Errors
+    /// JSON 序列化失败时返回错误。
+    pub fn to_json(&self) -> Result<String> {
+        let value = json!({
+            "full_scope": self.full_scope,
+            "docs_only": self.docs_only,
+            "hooks": self.hooks,
+            "packages": self.packages.iter().cloned().collect::<Vec<_>>(),
+            "packages_l1": self.packages_l1.iter().cloned().collect::<Vec<_>>(),
+            "packages_l2": self.packages_l2.iter().cloned().collect::<Vec<_>>(),
+        });
+        Ok(serde_json::to_string(&value)?)
+    }
+}
+
+/// 将有序字符串集合序列化为紧凑 JSON 数组，供 GitHub Actions `fromJSON(...)` 直接消费。
+#[must_use]
+pub fn json_array(values: &BTreeSet<String>) -> String {
+    Value::Array(values.iter().cloned().map(Value::String).collect()).to_string()
+}
+
+/// 从 `WorkspaceMetadata` 构造工作区内部反向依赖映射（`被依赖包 -> 依赖方集合`）。
+#[must_use]
+pub fn reverse_dependency_map(metadata: &WorkspaceMetadata) -> BTreeMap<String, BTreeSet<String>> {
+    reverse_dependency_map_with_matcher(metadata, |declared, member| {
+        scope_path(declared) == scope_path(member)
+    })
+}
+
+/// 由直接受影响包集合与反向依赖映射拆分第一层（L1）与第二层（L2）包集合。
+///
+/// L1 为 `direct` 本身，L2 为反向依赖传递闭包中除去 L1 后的下游包集合。
+#[must_use]
+pub fn split_l1_l2(
+    direct: &BTreeSet<String>,
+    reverse_deps: &BTreeMap<String, BTreeSet<String>>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let l1 = direct.clone();
+    let mut visited = l1.clone();
+    let mut queue: VecDeque<String> = l1.iter().cloned().collect();
+    let mut l2 = BTreeSet::new();
+
+    while let Some(pkg) = queue.pop_front() {
+        if let Some(dependents) = reverse_deps.get(&pkg) {
+            for dependent in dependents {
+                if visited.insert(dependent.clone()) {
+                    l2.insert(dependent.clone());
+                    queue.push_back(dependent.clone());
+                }
+            }
+        }
+    }
+    (l1, l2)
+}
+
+/// 基于变更路径列表计算 CI 增量验证计划并写入 `$GITHUB_OUTPUT` 键值格式。
+///
+/// 当 `force_full` 为 `true` 或 `changed_paths` 为空时，保守回退至全工作区范围。
+///
+/// # Errors
+/// `cargo metadata` 加载或写入输出流失败时返回错误。
+pub fn write_ci_plan(
+    project: &Project,
+    changed_paths: &[String],
+    force_full: bool,
+    mut output: impl Write,
+) -> Result<ChangePlan> {
+    let metadata = WorkspaceMetadata::load_no_deps_locked(project)?;
+    let plan = if force_full || changed_paths.is_empty() {
+        full_scope_plan(&metadata)
+    } else {
+        plan_for_checkout(changed_paths, &metadata, project.root())
+    };
+    writeln!(output, "changed_files={}", changed_paths.len())?;
+    plan.write_github_outputs(&mut output)?;
+    Ok(plan)
 }
 
 /// 打印当前工作树（或相对 `base`）的增量验证计划。
@@ -153,6 +254,66 @@ pub fn plan_for_paths(
     })
 }
 
+/// 纯函数：带保守全量回退的变更规划入口。
+///
+/// 当 `force_full` 为 `true` 或 `changed_paths` 为空时回退至全工作区范围（`packages_l1` 为空，
+/// `packages_l2` 与 `packages` 为全部工作区包）。
+pub fn plan_for_paths_with_fallback(
+    changed_paths: &[String],
+    metadata: &WorkspaceMetadata,
+    root: &Path,
+    force_full: bool,
+) -> ChangePlan {
+    if force_full || changed_paths.is_empty() {
+        return full_scope_plan(metadata);
+    }
+    plan_for_paths(changed_paths, metadata, root)
+}
+
+fn full_scope_plan(metadata: &WorkspaceMetadata) -> ChangePlan {
+    let all_packages: BTreeSet<String> = metadata
+        .packages
+        .iter()
+        .map(|pkg| pkg.name.clone())
+        .collect();
+    ChangePlan {
+        full_scope: true,
+        docs_only: false,
+        hooks: false,
+        packages_l1: BTreeSet::new(),
+        packages_l2: all_packages.clone(),
+        packages: all_packages,
+    }
+}
+
+fn reverse_dependency_map_with_matcher(
+    metadata: &WorkspaceMetadata,
+    same_package_path: impl Fn(&Path, &Path) -> bool,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let member_dirs: BTreeMap<_, _> = metadata
+        .packages
+        .iter()
+        .map(|pkg| (pkg.name.as_str(), pkg.directory.as_path()))
+        .collect();
+    let mut reverse_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for pkg in &metadata.packages {
+        for dep in &pkg.dependencies {
+            if member_dirs.get(dep.name.as_str()).is_some_and(|directory| {
+                // 无声明路径的同名依赖可能由 Cargo patch 指向工作区，仍纳入检查。
+                dep.path
+                    .as_deref()
+                    .is_none_or(|path| same_package_path(path, directory))
+            }) {
+                reverse_deps
+                    .entry(dep.name.clone())
+                    .or_default()
+                    .insert(pkg.name.clone());
+            }
+        }
+    }
+    reverse_deps
+}
+
 fn plan_for_checkout(
     changed_paths: &[String],
     metadata: &WorkspaceMetadata,
@@ -204,6 +365,8 @@ fn plan_with_package_paths(
         full_scope: false,
         docs_only: !changed_paths.is_empty(),
         hooks: false,
+        packages_l1: BTreeSet::new(),
+        packages_l2: BTreeSet::new(),
         packages: BTreeSet::new(),
     };
 
@@ -232,29 +395,9 @@ fn plan_with_package_paths(
         }
     }
 
-    let member_dirs: BTreeMap<_, _> = metadata
-        .packages
-        .iter()
-        .map(|pkg| (pkg.name.as_str(), pkg.directory.as_path()))
-        .collect();
-    let mut reverse_deps: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for pkg in &metadata.packages {
-        for dep in &pkg.dependencies {
-            if member_dirs.get(dep.name.as_str()).is_some_and(|directory| {
-                // 无声明路径的同名依赖可能由 Cargo patch 指向工作区，仍纳入检查。
-                dep.path
-                    .as_deref()
-                    .is_none_or(|path| same_package_path(path, directory))
-            }) {
-                reverse_deps
-                    .entry(dep.name.as_str())
-                    .or_default()
-                    .push(pkg.name.as_str());
-            }
-        }
-    }
+    let reverse_deps = reverse_dependency_map_with_matcher(metadata, same_package_path);
 
-    let mut direct_packages = VecDeque::new();
+    let mut direct_packages = BTreeSet::new();
     for changed_path in changed_paths {
         let changed_path = changed_path.as_str();
         if changed_path.ends_with(".md") || changed_path == "LICENSE" {
@@ -264,7 +407,7 @@ fn plan_with_package_paths(
 
         let owners = target_files.get(changed_path);
         if let Some(names) = owners {
-            direct_packages.extend(names.iter().copied());
+            direct_packages.extend(names.iter().map(|name| (*name).to_owned()));
         }
         if changed_path.starts_with(".githooks/") {
             plan.hooks = true;
@@ -288,28 +431,28 @@ fn plan_with_package_paths(
             if *name == "xtask" {
                 plan.hooks = true;
             }
-            direct_packages.push_back(*name);
+            direct_packages.insert((*name).to_owned());
         } else if owners.is_none() {
             plan.full_scope = true;
         }
     }
 
     if plan.full_scope {
-        for pkg in &metadata.packages {
-            plan.packages.insert(pkg.name.clone());
-        }
+        let all_packages: BTreeSet<String> = metadata
+            .packages
+            .iter()
+            .map(|pkg| pkg.name.clone())
+            .collect();
+        plan.packages_l1.clear();
+        plan.packages_l2 = all_packages.clone();
+        plan.packages = all_packages;
         return plan;
     }
 
-    while let Some(pkg) = direct_packages.pop_front() {
-        if plan.packages.insert(pkg.to_owned())
-            && let Some(dependents) = reverse_deps.get(pkg)
-        {
-            for &dependent in dependents {
-                direct_packages.push_back(dependent);
-            }
-        }
-    }
+    let (l1, l2) = split_l1_l2(&direct_packages, &reverse_deps);
+    plan.packages = l1.union(&l2).cloned().collect();
+    plan.packages_l1 = l1;
+    plan.packages_l2 = l2;
     plan
 }
 
@@ -454,7 +597,153 @@ mod tests {
             Path::new("/repo"),
         );
         assert!(plan.full_scope);
-        assert_eq!(plan.packages.len(), 3);
+        assert!(plan.packages_l1.is_empty());
+        assert_eq!(plan.packages_l2.len(), 3);
+        assert_eq!(plan.packages, plan.packages_l2);
+    }
+
+    #[test]
+    fn transitive_closure_splits_l1_direct_and_l2_downstream() {
+        let mut metadata = sample_metadata();
+        metadata.packages.push(WorkspacePackage {
+            id: "xtask#0.1.0".to_owned(),
+            name: "xtask".to_owned(),
+            manifest_path: PathBuf::from("/repo/crates/xtask/Cargo.toml"),
+            directory: PathBuf::from("/repo/crates/xtask"),
+            targets: Vec::new(),
+            dependencies: vec![DeclaredDependency {
+                name: "aoidos-xtask".to_owned(),
+                path: Some(PathBuf::from("/repo/crates/aoidos-xtask")),
+                kind: None,
+                optional: false,
+                target: None,
+                rename: None,
+            }],
+        });
+
+        let plan = plan_for_paths(
+            &["crates/aoidos-platform/src/lib.rs".to_owned()],
+            &metadata,
+            Path::new("/repo"),
+        );
+        assert!(!plan.full_scope);
+        assert!(!plan.docs_only);
+        assert_eq!(plan.packages_l1, ["aoidos-platform".to_owned()].into());
+        assert_eq!(
+            plan.packages_l2,
+            ["aoidos-xtask".to_owned(), "xtask".to_owned()].into()
+        );
+        assert_eq!(
+            plan.packages,
+            [
+                "aoidos-platform".to_owned(),
+                "aoidos-xtask".to_owned(),
+                "xtask".to_owned(),
+            ]
+            .into()
+        );
+
+        // 同时直接改动上游与中游时，二者均归入 L1，仅剩余下游进入 L2，且 L1 ∩ L2 为空。
+        let both = plan_for_paths(
+            &[
+                "crates/aoidos-platform/src/lib.rs".to_owned(),
+                "crates/aoidos-xtask/src/xtask.rs".to_owned(),
+            ],
+            &metadata,
+            Path::new("/repo"),
+        );
+        assert_eq!(
+            both.packages_l1,
+            ["aoidos-platform".to_owned(), "aoidos-xtask".to_owned()].into()
+        );
+        assert_eq!(both.packages_l2, ["xtask".to_owned()].into());
+        assert!(both.packages_l1.is_disjoint(&both.packages_l2));
+    }
+
+    #[test]
+    fn empty_paths_and_fallback_split_l1_l2_consistently() {
+        let metadata = sample_metadata();
+        let empty = plan_for_paths(&[], &metadata, Path::new("/repo"));
+        assert!(!empty.full_scope);
+        assert!(!empty.docs_only);
+        assert!(empty.packages_l1.is_empty());
+        assert!(empty.packages_l2.is_empty());
+        assert!(empty.packages.is_empty());
+
+        let fallback =
+            super::plan_for_paths_with_fallback(&[], &metadata, Path::new("/repo"), false);
+        assert!(fallback.full_scope);
+        assert!(fallback.packages_l1.is_empty());
+        assert_eq!(fallback.packages_l2.len(), 3);
+        assert_eq!(fallback.packages, fallback.packages_l2);
+
+        let forced = super::plan_for_paths_with_fallback(
+            &["crates/aoidos-foundation/src/lib.rs".to_owned()],
+            &metadata,
+            Path::new("/repo"),
+            true,
+        );
+        assert!(forced.full_scope);
+        assert!(forced.packages_l1.is_empty());
+        assert_eq!(forced.packages_l2.len(), 3);
+    }
+
+    #[test]
+    fn split_l1_l2_handles_cycles_and_github_json_outputs() -> crate::Result {
+        let mut reverse = std::collections::BTreeMap::new();
+        reverse.insert("a".to_owned(), ["b".to_owned()].into());
+        reverse.insert("b".to_owned(), ["a".to_owned(), "c".to_owned()].into());
+        let direct = ["a".to_owned()].into();
+        let (l1, l2) = super::split_l1_l2(&direct, &reverse);
+        assert_eq!(l1, ["a".to_owned()].into());
+        assert_eq!(l2, ["b".to_owned(), "c".to_owned()].into());
+
+        let plan = plan_for_paths(
+            &["crates/aoidos-platform/src/path.rs".to_owned()],
+            &sample_metadata(),
+            Path::new("/repo"),
+        );
+        let mut rendered = Vec::new();
+        plan.write_github_outputs(&mut rendered)?;
+        let text = String::from_utf8(rendered)?;
+        assert_eq!(
+            text,
+            concat!(
+                "full_scope=false\n",
+                "docs_only=false\n",
+                "hooks=false\n",
+                "packages=[\"aoidos-platform\",\"aoidos-xtask\"]\n",
+                "packages_l1=[\"aoidos-platform\"]\n",
+                "packages_l2=[\"aoidos-xtask\"]\n",
+            )
+        );
+        let json: serde_json::Value = serde_json::from_str(&plan.to_json()?)?;
+        assert_eq!(json["packages_l1"], serde_json::json!(["aoidos-platform"]));
+        assert_eq!(json["packages_l2"], serde_json::json!(["aoidos-xtask"]));
+        assert_eq!(
+            json["packages"],
+            serde_json::json!(["aoidos-platform", "aoidos-xtask"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reverse_dependency_map_tracks_only_workspace_members() {
+        let mut metadata = sample_metadata();
+        metadata.packages[2].dependencies.push(DeclaredDependency {
+            name: "serde_json".to_owned(),
+            path: None,
+            kind: None,
+            optional: false,
+            target: None,
+            rename: None,
+        });
+        let reverse = super::reverse_dependency_map(&metadata);
+        assert_eq!(
+            reverse.get("aoidos-platform"),
+            Some(&["aoidos-xtask".to_owned()].into())
+        );
+        assert!(!reverse.contains_key("serde_json"));
     }
 }
 

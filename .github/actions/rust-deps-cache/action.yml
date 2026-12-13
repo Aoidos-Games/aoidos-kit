@@ -1,113 +1,64 @@
-# 键、目录与可写分支策略集中在配置步骤，由 restore 和 save 共用。
+# 恢复或保存 Cargo 第三方依赖编译产物；仅在 main 的受信触发保存，并在上传前清理一方构建产物。
 name: Cache Rust dependencies
-description: 恢复或保存 Cargo 下载、第三方构建产物与审计工具
+description: 按 profile 恢复或保存 target/debug 第三方依赖缓存及可选 Cargo 下载缓存
 inputs:
   profile:
-    description: 第三方编译缓存的隔离键，留空只缓存 Cargo 下载
+    description: 第三方编译缓存的隔离键（如 ci-check、ci-clippy、ci-test、quality）；留空时跳过 target/debug 缓存
     required: false
     default: ""
   mode:
     description: restore 或 save
     required: false
     default: restore
-  audit-tool:
-    description: 同时缓存 cargo-deny 可执行文件
+  save-downloads:
+    description: 在 save 模式下同时保存共享 Cargo 下载缓存（true 或 false）
+    required: false
+    default: "false"
+  cache-hit:
+    description: save 模式下传入 restore 的依赖编译缓存命中状态，为 true 时跳过清理与上传
     required: false
     default: "false"
   downloads-hit:
-    description: save 模式下传入 restore 的精确下载缓存命中状态
-    required: false
-    default: "false"
-  build-hit:
-    description: save 模式下传入 restore 的精确编译缓存命中状态
-    required: false
-    default: "false"
-  audit-hit:
-    description: save 模式下传入 restore 的精确审计工具缓存命中状态
+    description: save 模式下传入 project-toolchain 的下载缓存命中状态，为 true 时跳过下载缓存上传
     required: false
     default: "false"
 outputs:
-  downloads-hit:
-    description: 是否命中确切的 Cargo 下载缓存
-    value: ${{ steps.downloads.outputs.cache-hit }}
-  build-hit:
-    description: 是否命中确切的第三方编译缓存
-    value: ${{ steps.artifacts.outputs.cache-hit }}
-  audit-hit:
-    description: 是否命中确切的 cargo-deny 工具缓存
-    value: ${{ steps.audit.outputs.cache-hit }}
+  cache-hit:
+    description: 依赖编译缓存是否精确命中主键
+    value: ${{ steps.deps.outputs.cache-hit }}
+  cache-primary-key:
+    description: 依赖编译缓存使用的主键
+    value: ${{ steps.deps.outputs.cache-primary-key }}
 runs:
   using: composite
   steps:
-    - name: Configure cache paths, keys and publication policy
-      id: config
+    - name: Validate cache inputs
+      if: ${{ (inputs.mode != 'restore' && inputs.mode != 'save') || (inputs.save-downloads != 'true' && inputs.save-downloads != 'false') || (inputs.cache-hit != '' && inputs.cache-hit != 'true' && inputs.cache-hit != 'false') || (inputs.downloads-hit != '' && inputs.downloads-hit != 'true' && inputs.downloads-hit != 'false') }}
       shell: bash
       env:
         MODE: ${{ inputs.mode }}
-        PROFILE: ${{ inputs.profile }}
-        RUNNER_KIND: ${{ runner.os }}-${{ runner.arch }}
-        TOOLCHAIN_HASH: ${{ hashFiles('rust-toolchain.toml') }}
-        DOWNLOADS_HASH: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
-        BUILD_HASH: ${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/*/Cargo.toml', 'Cargo.lock', '.cargo/config.toml', '.github/actions/rust-deps-cache/action.yml') }}
-        AUDIT_HASH: ${{ hashFiles('rust-toolchain.toml', 'crates/aoidos-xtask/src/tools.rs') }}
+        SAVE_DOWNLOADS: ${{ inputs.save-downloads }}
+        CACHE_HIT: ${{ inputs.cache-hit }}
+        DOWNLOADS_HIT: ${{ inputs.downloads-hit }}
       run: |
-        set -euo pipefail
-        case "$MODE" in
-          restore|save) ;;
-          *) echo 'Invalid rust-deps-cache mode' >&2; exit 1 ;;
-        esac
-        downloads_base="kit-cargo-downloads-v1-${RUNNER_KIND}-${TOOLCHAIN_HASH}-"
-        publish=false
-        if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-          case "$GITHUB_EVENT_NAME" in
-            push|schedule|workflow_dispatch) publish=true ;;
-          esac
-        fi
-        {
-          printf 'downloads-key=%s%s\ndownloads-base=%s\n' "$downloads_base" "$DOWNLOADS_HASH" "$downloads_base"
-          printf 'build-key=kit-deps-v2-%s-%s-%s\n' "$RUNNER_KIND" "$PROFILE" "$BUILD_HASH"
-          printf 'audit-key=kit-cargo-deny-v1-%s-%s\n' "$RUNNER_KIND" "$AUDIT_HASH"
-          printf 'publish=%s\n' "$publish"
-          cat <<'PATHS'
-        downloads-path<<EOF
-        .toolchain/cargo/registry/index
-        .toolchain/cargo/registry/cache
-        .toolchain/cargo/git/db
-        .toolchain/cargo/git/checkouts
-        EOF
-        build-path=target/debug/build
-        audit-path=.toolchain/tools/cargo-deny
-        PATHS
-        } >> "$GITHUB_OUTPUT"
-
-    - name: Restore Cargo downloads
-      if: inputs.mode == 'restore'
-      id: downloads
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ steps.config.outputs.downloads-path }}
-        key: ${{ steps.config.outputs.downloads-key }}
-        restore-keys: ${{ steps.config.outputs.downloads-base }}
+        printf 'Invalid rust-deps-cache inputs: mode=%s save-downloads=%s cache-hit=%s downloads-hit=%s\n' \
+          "$MODE" "$SAVE_DOWNLOADS" "$CACHE_HIT" "$DOWNLOADS_HIT" >&2
+        exit 1
 
     - name: Restore dependency compilation cache
-      if: inputs.mode == 'restore' && inputs.profile != ''
-      id: artifacts
+      id: deps
+      if: ${{ inputs.mode == 'restore' && inputs.profile != '' }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.config.outputs.build-path }}
-        key: ${{ steps.config.outputs.build-key }}
+        path: |
+          target/debug/.fingerprint
+          target/debug/build
+          target/debug/deps
+        key: rust-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/*/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}
 
-    - name: Restore the locked cargo-deny tool
-      if: inputs.mode == 'restore' && inputs.audit-tool == 'true'
-      id: audit
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ steps.config.outputs.audit-path }}
-        key: ${{ steps.config.outputs.audit-key }}
-
-    - name: Remove workspace artifacts before saving third-party dependencies
-      if: inputs.mode == 'save' && steps.config.outputs.publish == 'true' && inputs.profile != '' && inputs.build-hit != 'true'
+    - name: Remove workspace artifacts before publishing dependency cache
       id: prepare
+      if: ${{ inputs.mode == 'save' && inputs.profile != '' && inputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
       continue-on-error: true
       shell: bash
       run: |
@@ -119,28 +70,29 @@ runs:
           [[ -n "$package" ]] || continue
           package_args+=(--package "$package")
         done <<< "$packages"
-        cargo clean --offline "${package_args[@]}"
+        if (( ${#package_args[@]} > 0 )); then
+          cargo clean --locked --offline "${package_args[@]}"
+        fi
 
     - name: Save dependency compilation cache on main
-      if: inputs.mode == 'save' && steps.prepare.outcome == 'success'
+      if: ${{ inputs.mode == 'save' && steps.prepare.outcome == 'success' }}
       continue-on-error: true
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.config.outputs.build-path }}
-        key: ${{ steps.config.outputs.build-key }}
+        path: |
+          target/debug/.fingerprint
+          target/debug/build
+          target/debug/deps
+        key: rust-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/*/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}
 
     - name: Save Cargo downloads on main
-      if: inputs.mode == 'save' && steps.config.outputs.publish == 'true' && inputs.downloads-hit != 'true'
+      if: ${{ inputs.mode == 'save' && inputs.save-downloads == 'true' && inputs.downloads-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
       continue-on-error: true
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.config.outputs.downloads-path }}
-        key: ${{ steps.config.outputs.downloads-key }}
-
-    - name: Save the locked cargo-deny tool on main
-      if: inputs.mode == 'save' && steps.config.outputs.publish == 'true' && inputs.audit-tool == 'true' && inputs.audit-hit != 'true'
-      continue-on-error: true
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ steps.config.outputs.audit-path }}
-        key: ${{ steps.config.outputs.audit-key }}
+        path: |
+          .toolchain/cargo/registry/index
+          .toolchain/cargo/registry/cache
+          .toolchain/cargo/git/db
+          .toolchain/cargo/git/checkouts
+        key: cargo-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}

@@ -1,11 +1,75 @@
-# 由 rustup 读取 rust-toolchain.toml 的版本、profile 和 components。
-name: Install project Rust toolchain
-description: 安装 rust-toolchain.toml 锁定的 Rust 工具链及组件
+# 按 rust-toolchain.toml 恢复 Cargo 下载缓存并安装最小 Rust 工具链，按需追加 rustup 组件。
+name: Restore project Cargo downloads and install Rust
+description: 恢复共享 Cargo 下载缓存并安装 rust-toolchain.toml 锁定的 Rust 工具链及组件
+inputs:
+  components:
+    description: 逗号分隔的附加 rustup 组件（如 "rustfmt,clippy"、"llvm-tools"），或 "all" 安装 rust-toolchain.toml 声明的全部组件
+    required: false
+    default: ""
+  restore-downloads:
+    description: 是否恢复共享 Cargo 下载缓存（true 或 false）
+    required: false
+    default: "true"
+outputs:
+  download-cache-hit:
+    description: Cargo 下载缓存是否精确命中主键
+    value: ${{ steps.cargo-downloads.outputs.cache-hit }}
+  download-cache-primary-key:
+    description: Cargo 下载缓存使用的主键
+    value: ${{ steps.cargo-downloads.outputs.cache-primary-key }}
 runs:
   using: composite
   steps:
-    - name: Install and record the pinned Rust toolchain
+    - name: Validate toolchain inputs
+      if: ${{ inputs.restore-downloads != 'true' && inputs.restore-downloads != 'false' }}
       shell: bash
+      env:
+        RESTORE_DOWNLOADS: ${{ inputs.restore-downloads }}
       run: |
-        rustup install --no-self-update
-        rustc --version --verbose
+        printf 'Invalid project-toolchain input: restore-downloads=%s\n' "$RESTORE_DOWNLOADS" >&2
+        exit 1
+
+    - name: Restore trusted Cargo downloads
+      id: cargo-downloads
+      if: ${{ inputs.restore-downloads == 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .toolchain/cargo/registry/index
+          .toolchain/cargo/registry/cache
+          .toolchain/cargo/git/db
+          .toolchain/cargo/git/checkouts
+        key: cargo-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: |
+          cargo-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+
+    # 显式指定 channel 与 --profile minimal，避免未请求时强制下载 rustfmt/clippy。
+    - name: Install pinned Rust
+      shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        set -euo pipefail
+        channel="$(awk -F'"' '/^channel[[:space:]]*=/{print $2; exit}' rust-toolchain.toml | tr -d '\r')"
+        if [[ -z "$channel" ]]; then
+          echo "Failed to read toolchain channel from rust-toolchain.toml" >&2
+          exit 1
+        fi
+        if [[ "$COMPONENTS" == "all" ]]; then
+          rustup install --no-self-update
+          exit 0
+        fi
+        args=(--profile minimal --no-self-update)
+        if [[ -n "$COMPONENTS" ]]; then
+          IFS=',' read -ra items <<< "$COMPONENTS"
+          for item in "${items[@]}"; do
+            item="$(printf '%s' "$item" | tr -d '[:space:]')"
+            [[ -n "$item" ]] || continue
+            args+=(--component "$item")
+          done
+        fi
+        rustup toolchain install "$channel" "${args[@]}"
+
+    - name: Record the Rust host triple
+      shell: bash
+      run: rustc --version --verbose
