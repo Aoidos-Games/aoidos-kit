@@ -1,7 +1,8 @@
 [package]
 name = "aoidos-media"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
@@ -15,7 +16,7 @@ native-ffmpeg = []
 native-libass = []
 
 [dependencies]
-aoidos-platform = { path = "../aoidos-platform" }
+yuki-platform = { workspace = true }
 
 [lints.rust]
 # 仅允许 src/ffi/ 子模块在启用原生 feature 时标注 #![allow(unsafe_code)]

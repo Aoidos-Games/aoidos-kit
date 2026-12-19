@@ -8,7 +8,7 @@ use std::fmt;
 use std::io;
 use std::time::Duration;
 
-use aoidos_platform::host::HostOs;
+use yuki_platform::host::HostOs;
 
 /// 媒体展示时间戳（Presentation Timestamp），单位为微秒。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -51,6 +51,7 @@ impl Pts {
     /// 格式化为标准 `.srt` 时间码（`HH:MM:SS,mmm`，负时间戳按 `00:00:00,000` 截断）。
     #[must_use]
     pub fn to_srt_timestamp(self) -> String {
+        use std::fmt::Write;
         let total_ms = self.as_millis().max(0);
         let ms = total_ms % 1_000;
         let total_secs = total_ms / 1_000;
@@ -58,7 +59,9 @@ impl Pts {
         let total_mins = total_secs / 60;
         let mins = total_mins % 60;
         let hours = total_mins / 60;
-        format!("{hours:02}:{mins:02}:{secs:02},{ms:03}")
+        let mut out = String::with_capacity(12);
+        let _ = write!(out, "{hours:02}:{mins:02}:{secs:02},{ms:03}");
+        out
     }
 }
 
@@ -91,40 +94,47 @@ pub enum HwAccelBackend {
 }
 
 /// 硬件解码探测与降级策略。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HwAccelPolicy {
-    preferred_order: Vec<HwAccelBackend>,
+    preferred_order: &'static [HwAccelBackend],
 }
 
 impl HwAccelPolicy {
+    const WINDOWS_ORDER: &'static [HwAccelBackend] =
+        &[HwAccelBackend::D3d11Va, HwAccelBackend::Software];
+    const LINUX_ORDER: &'static [HwAccelBackend] = &[
+        HwAccelBackend::VaApi,
+        HwAccelBackend::VulkanVideo,
+        HwAccelBackend::Software,
+    ];
+    const MACOS_ORDER: &'static [HwAccelBackend] =
+        &[HwAccelBackend::VideoToolbox, HwAccelBackend::Software];
+    const SOFTWARE_ONLY: &'static [HwAccelBackend] = &[HwAccelBackend::Software];
+
     /// 按宿主平台返回默认的硬解优先级与软解兜底顺序。
     #[must_use]
-    pub fn platform_default(host: HostOs) -> Self {
+    pub const fn platform_default(host: HostOs) -> Self {
         let preferred_order = match host {
-            HostOs::Windows => vec![HwAccelBackend::D3d11Va, HwAccelBackend::Software],
-            HostOs::Linux => vec![
-                HwAccelBackend::VaApi,
-                HwAccelBackend::VulkanVideo,
-                HwAccelBackend::Software,
-            ],
-            HostOs::Macos => vec![HwAccelBackend::VideoToolbox, HwAccelBackend::Software],
-            HostOs::Other => vec![HwAccelBackend::Software],
+            HostOs::Windows => Self::WINDOWS_ORDER,
+            HostOs::Linux => Self::LINUX_ORDER,
+            HostOs::Macos => Self::MACOS_ORDER,
+            HostOs::Other => Self::SOFTWARE_ONLY,
         };
         Self { preferred_order }
     }
 
     /// 仅使用 CPU 软解（适用于无头服务器或硬解故障隔离）。
     #[must_use]
-    pub fn software_only() -> Self {
+    pub const fn software_only() -> Self {
         Self {
-            preferred_order: vec![HwAccelBackend::Software],
+            preferred_order: Self::SOFTWARE_ONLY,
         }
     }
 
     /// 返回按优先级排列的后端列表，末尾始终保证存在 [`HwAccelBackend::Software`]。
     #[must_use]
-    pub fn fallback_order(&self) -> &[HwAccelBackend] {
-        &self.preferred_order
+    pub const fn fallback_order(&self) -> &[HwAccelBackend] {
+        self.preferred_order
     }
 }
 
@@ -250,40 +260,86 @@ impl AudioPcmChunk {
             ));
         }
 
-        let mono = if ch == 1 {
-            samples
-        } else {
-            let inv = 1.0_f32 / f32::from(channels);
-            Cow::Owned(
-                samples
-                    .chunks_exact(ch)
-                    .map(|frame| frame.iter().copied().sum::<f32>() * inv)
-                    .collect(),
-            )
-        };
+        let frame_count = samples.len() / ch;
 
-        // 目标格式可直接使用已有样本；其余单声道数据直接从源缓冲区插值。
-        if sample_rate == Self::ASR_TARGET_SAMPLE_RATE || mono.is_empty() {
+        // 目标格式且已是单声道时，零拷贝直接返回已有样本缓冲区。
+        if frame_count == 0 || (sample_rate == Self::ASR_TARGET_SAMPLE_RATE && ch == 1) {
             return Ok(Self {
                 pts,
                 sample_rate: Self::ASR_TARGET_SAMPLE_RATE,
                 channels: 1,
-                samples: mono.into_owned(),
+                samples: if frame_count == 0 {
+                    Vec::new()
+                } else {
+                    samples.into_owned()
+                },
             });
         }
 
-        let ratio = f64::from(sample_rate) / f64::from(Self::ASR_TARGET_SAMPLE_RATE);
-        let out_len = ((mono.len() as f64) / ratio).round().max(1.0) as usize;
-        let mut resampled = Vec::with_capacity(out_len);
-        let last_idx = mono.len() - 1;
+        let inv = 1.0_f32 / f32::from(channels);
 
-        for i in 0..out_len {
-            let src_pos = (i as f64) * ratio;
-            let idx0 = (src_pos.floor() as usize).min(last_idx);
-            let idx1 = (idx0 + 1).min(last_idx);
-            let frac = (src_pos - (idx0 as f64)).clamp(0.0, 1.0) as f32;
-            let sample = mono[idx0] * (1.0 - frac) + mono[idx1] * frac;
-            resampled.push(sample);
+        // 仅需混音为单声道、无需重采样时单次分配输出。
+        if sample_rate == Self::ASR_TARGET_SAMPLE_RATE {
+            let mono = samples
+                .chunks_exact(ch)
+                .map(|frame| frame.iter().copied().sum::<f32>() * inv)
+                .collect();
+            return Ok(Self {
+                pts,
+                sample_rate: Self::ASR_TARGET_SAMPLE_RATE,
+                channels: 1,
+                samples: mono,
+            });
+        }
+
+        // 融合声道混音与线性插值重采样，避免中间 mono 缓冲区分配。
+        let ratio = f64::from(sample_rate) / f64::from(Self::ASR_TARGET_SAMPLE_RATE);
+        let out_len = ((frame_count as f64) / ratio).round().max(1.0) as usize;
+        let mut resampled = Vec::with_capacity(out_len);
+        let last_idx = frame_count - 1;
+
+        if ch == 1 {
+            for i in 0..out_len {
+                let src_pos = (i as f64) * ratio;
+                let idx0 = (src_pos.floor() as usize).min(last_idx);
+                let idx1 = (idx0 + 1).min(last_idx);
+                let frac = (src_pos - (idx0 as f64)).clamp(0.0, 1.0) as f32;
+                let s0 = samples[idx0];
+                let s1 = samples[idx1];
+                resampled.push(s0 * (1.0 - frac) + s1 * frac);
+            }
+        } else {
+            let mix_frame = |frame_idx: usize| -> f32 {
+                let start = frame_idx * ch;
+                samples[start..start + ch].iter().copied().sum::<f32>() * inv
+            };
+            // 缓存最近计算的帧值，避免相邻输出采样重复对同一源帧混音。
+            let mut cached: Option<(usize, f32)> = None;
+            let mut cached_next: Option<(usize, f32)> = None;
+            for i in 0..out_len {
+                let src_pos = (i as f64) * ratio;
+                let idx0 = (src_pos.floor() as usize).min(last_idx);
+                let idx1 = (idx0 + 1).min(last_idx);
+                let frac = (src_pos - (idx0 as f64)).clamp(0.0, 1.0) as f32;
+                let s0 = match (cached, cached_next) {
+                    (Some((idx, val)), _) if idx == idx0 => val,
+                    (_, Some((idx, val))) if idx == idx0 => val,
+                    _ => mix_frame(idx0),
+                };
+                cached = Some((idx0, s0));
+                let s1 = if idx1 == idx0 {
+                    s0
+                } else if let Some((idx, val)) = cached_next
+                    && idx == idx1
+                {
+                    val
+                } else {
+                    let val = mix_frame(idx1);
+                    cached_next = Some((idx1, val));
+                    val
+                };
+                resampled.push(s0 * (1.0 - frac) + s1 * frac);
+            }
         }
 
         Ok(Self {

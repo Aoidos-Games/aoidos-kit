@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use aoidos_platform::host::HostOs;
+use yuki_platform::host::HostOs;
 
 use crate::types::MediaError;
 
@@ -53,10 +53,7 @@ impl SdkTarget {
     /// 推导当前编译单元对应的 SDK 目标标识（不支持 `macos-x64` 等未收录组合）。
     #[must_use]
     pub fn current() -> Option<Self> {
-        Self::from_host_and_arch(
-            aoidos_platform::host::HOST_OS,
-            aoidos_platform::host::HOST_ARCH,
-        )
+        Self::from_host_and_arch(yuki_platform::host::HOST_OS, yuki_platform::host::HOST_ARCH)
     }
 }
 
@@ -236,8 +233,9 @@ impl SdkLock {
                             "第 {line_no} 行 filename 应为 {expected}，实际为 {name}"
                         )));
                     }
-                    let entry = raw_entries.entry((target, package)).or_insert((None, None));
-                    entry.0 = Some(name);
+                    if let Some(entry) = raw_entries.get_mut(&(target, package)) {
+                        entry.0 = Some(name);
+                    }
                 }
                 (Section::Media(target, package), "sha256") => {
                     let digest = parse_toml_string(val, line_no)?;
@@ -246,8 +244,9 @@ impl SdkLock {
                             "第 {line_no} 行 sha256 必须为 64 位十六进制摘要"
                         )));
                     }
-                    let entry = raw_entries.entry((target, package)).or_insert((None, None));
-                    entry.1 = Some(digest.to_ascii_lowercase());
+                    if let Some(entry) = raw_entries.get_mut(&(target, package)) {
+                        entry.1 = Some(digest.to_ascii_lowercase());
+                    }
                 }
                 _ => {}
             }
@@ -422,7 +421,10 @@ impl<'a> LockNames<'a> {
         // 字典序下第一个不小于 path 的表即可判断是否有同名表或子表。
         if self
             .tables
-            .range(path.clone()..)
+            .range::<[&str], _>((
+                std::ops::Bound::Included(path.as_slice()),
+                std::ops::Bound::Unbounded,
+            ))
             .next()
             .is_some_and(|table| table.starts_with(&path))
         {
@@ -449,10 +451,10 @@ fn is_bare_key(key: &str) -> bool {
 
 fn strip_toml_comment(line: &str) -> &str {
     let mut in_quotes = false;
-    for (idx, ch) in line.char_indices() {
-        match ch {
-            '"' => in_quotes = !in_quotes,
-            '#' if !in_quotes => return &line[..idx],
+    for (idx, &byte) in line.as_bytes().iter().enumerate() {
+        match byte {
+            b'"' => in_quotes = !in_quotes,
+            b'#' if !in_quotes => return &line[..idx],
             _ => {}
         }
     }

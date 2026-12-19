@@ -5,8 +5,8 @@ use std::env;
 use std::fs;
 use std::process::Command;
 
-use aoidos_xtask::Result;
-use aoidos_xtask::tools::Staging;
+use yuki_platform::staging::Staging;
+use yuki_xtask::Result;
 
 const XTASK: &str = env!("CARGO_BIN_EXE_xtask");
 const HOOK: &str = env!("CARGO_BIN_EXE_kit-git-hook");
@@ -18,8 +18,11 @@ fn rejects_invalid_commands_before_starting_tools() -> Result {
         ("format --write", "未知 format 参数"),
         ("lint unknown --check", "未知 lint 参数"),
         ("lint clippy --package", "未知 lint 参数"),
+        ("lint clippy --package aoidos-platform", "未知 lint 参数"),
+        ("hooks", "用法"),
         ("hooks reset", "未知 hooks 参数"),
         ("test-plan --base", "未知参数"),
+        ("test-plan --base -bad", "未知参数"),
         ("test-plan --force-full", "未知参数"),
         ("test-plan --ci --unknown", "未知参数"),
         ("test-rust", "未知 test-rust 参数"),
@@ -27,7 +30,23 @@ fn rejects_invalid_commands_before_starting_tools() -> Result {
         ("verify-changed --all", "未知参数"),
         ("quality extra", "不接受额外参数"),
         ("coverage extra", "不接受额外参数"),
-        ("ub-check extra", "不接受额外参数"),
+        ("ub-check extra", "未知或重复 ub-check 参数"),
+        ("ub-check --quick --quick", "未知或重复 ub-check 参数"),
+        ("ub-check --isolated --isolated", "未知或重复 ub-check 参数"),
+        ("provision --unknown", "未知或重复 provision 参数"),
+        (
+            "provision --cache-info --cache-info",
+            "重复的 provision 参数",
+        ),
+        ("provision --quality --quality", "重复的 provision 参数"),
+        (
+            "provision --cache-info",
+            "--cache-info 需要且仅接受一个工具",
+        ),
+        (
+            "provision --cache-info --quality --miri",
+            "--cache-info 需要且仅接受一个工具",
+        ),
         ("dependency-audit extra", "不接受额外参数"),
     ] {
         let output = Command::new(XTASK)
@@ -89,15 +108,24 @@ mod unix {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    // 只替换子进程 PATH 中的工具，避免真实发布、格式化或递归调用 cargo test。
+    // 只替换子进程 PATH 中的工具，并缓存 cargo metadata 输出避免每个测试重复启动 Cargo。
     fn fixture() -> Result<Staging> {
+        use std::sync::OnceLock;
+        static METADATA: OnceLock<Vec<u8>> = OnceLock::new();
+
         let temp = Staging::create(&env::temp_dir(), "kit-cli")?;
         let dir = temp.path();
-        let metadata = Command::new(env!("CARGO"))
-            .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
-            .output()?;
-        assert!(metadata.status.success(), "{metadata:?}");
-        fs::write(dir.join("metadata"), metadata.stdout)?;
+        let metadata = match METADATA.get() {
+            Some(bytes) => bytes.as_slice(),
+            None => {
+                let output = Command::new(env!("CARGO"))
+                    .args(["metadata", "--locked", "--offline", "--format-version", "1"])
+                    .output()?;
+                assert!(output.status.success(), "{output:?}");
+                METADATA.get_or_init(|| output.stdout).as_slice()
+            }
+        };
+        fs::write(dir.join("metadata"), metadata)?;
         let cargo = dir.join("cargo");
         fs::write(
             &cargo,
@@ -165,17 +193,20 @@ esac
             .ok_or_else(|| format!("Clippy 未按预期终止检查：{failed}"))?;
         let mut flags: Vec<_> = flags.split_whitespace().collect();
         flags.sort_unstable();
-        assert_eq!(flags, ["--all-features", "--all-targets", "--workspace"]);
+        assert_eq!(
+            flags,
+            ["--all-features", "--all-targets", "--locked", "--workspace"]
+        );
         fs::remove_file(&trace)?;
         let result = cli(&temp).arg("quality").output()?;
         assert!(result.status.success(), "{result:?}");
         let log = fs::read_to_string(trace)?;
         let mut tests = test_commands(&log);
-        assert_eq!(tests.next(), Some("--workspace\0"));
+        assert_eq!(tests.next(), Some("--locked\0--workspace\0"));
         let mut feature_packages: Vec<_> = tests.map(feature_test_package).collect();
         feature_packages.sort_unstable();
-        assert_eq!(feature_packages, ["aoidos-platform", "aoidos-xtask"]);
-        assert!(log.contains("build --package xtask --bin kit-git-hook"));
+        assert_eq!(feature_packages, ["aoidos-platform"]);
+        assert!(log.contains("build --locked --package xtask --bin kit-git-hook"));
         Ok(())
     }
 
@@ -195,8 +226,8 @@ esac
         let trace = fs::read_to_string(temp.path().join("trace"))?;
         let packages: Vec<_> = test_commands(&trace).map(feature_test_package).collect();
         assert_eq!(packages, ["aoidos-platform"]);
-        assert_eq!(trace.matches("clippy --workspace").count(), 1);
-        assert!(trace.contains("build --package xtask --bin kit-git-hook"));
+        assert_eq!(trace.matches("clippy --locked --workspace").count(), 1);
+        assert!(trace.contains("build --locked --package xtask --bin kit-git-hook"));
         assert!(trace.ends_with("fmt --all\n"));
         Ok(())
     }
@@ -209,8 +240,7 @@ esac
             .output()?;
         assert_eq!(output.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&output.stderr).contains("未知 workspace 包：typo"));
-        let log = fs::read_to_string(temp.path().join("trace"))?;
-        assert!(test_commands(&log).next().is_none(), "{log}");
+        assert!(!temp.path().join("trace").exists());
         Ok(())
     }
 
@@ -242,10 +272,15 @@ esac
         assert!(result.status.success(), "{result:?}");
         let log = fs::read_to_string(temp.path().join("trace"))?;
         assert!(
-            log.contains("clippy -p aoidos-foundation --all-targets -- -D warnings"),
+            log.contains(
+                "clippy --locked -p aoidos-foundation --all-features --all-targets -- -D warnings"
+            ),
             "{log}"
         );
-        assert!(log.ends_with("test\0-p\0aoidos-foundation\0\n"), "{log}");
+        assert!(
+            log.ends_with("test\0--locked\0--all-features\0-p\0aoidos-foundation\0\n"),
+            "{log}"
+        );
         Ok(())
     }
 
@@ -269,16 +304,12 @@ esac
         let output = child.wait_with_output()?;
         assert!(output.status.success(), "{output:?}");
         let stdout = String::from_utf8(output.stdout)?;
-        assert!(stdout.contains("changed_files=1\n"), "{stdout}");
         assert!(stdout.contains("full_scope=false\n"), "{stdout}");
         assert!(
             stdout.contains("packages_l1=[\"aoidos-platform\"]\n"),
             "{stdout}"
         );
-        assert!(
-            stdout.contains("packages_l2=[\"aoidos-media\",\"aoidos-xtask\",\"xtask\"]\n"),
-            "{stdout}"
-        );
+        assert!(stdout.contains("packages_l2=[]\n"), "{stdout}");
         assert!(stdout.contains("miri=true\n"), "{stdout}");
 
         let forced = cli(&temp)
@@ -297,7 +328,6 @@ esac
             .output()?;
         assert!(empty.status.success(), "{empty:?}");
         let empty_out = String::from_utf8(empty.stdout)?;
-        assert!(empty_out.contains("changed_files=0\n"), "{empty_out}");
         assert!(empty_out.contains("full_scope=true\n"), "{empty_out}");
         assert!(empty_out.contains("miri=true\n"), "{empty_out}");
 
@@ -397,7 +427,7 @@ esac
 
     #[test]
     fn pre_push_uses_local_cache_unless_overridden_and_forwards_failure() -> Result {
-        let temp = fixture()?;
+        let temp = Staging::create(&env::temp_dir(), "kit-cli")?;
         let dir = temp.path();
         let hook = dir.join("pre-push");
         fs::copy(HOOK, &hook)?;
@@ -408,6 +438,7 @@ esac
             dir.join("cargo"),
             "#!/bin/sh\necho \"$*|$CARGO_HOME|$RUSTUP_HOME\"\nexit 13\n",
         )?;
+        fs::set_permissions(dir.join("cargo"), fs::Permissions::from_mode(0o755))?;
         let mut cmd = Command::new(&hook);
         cmd.current_dir(dir)
             .env("PATH", dir)
