@@ -9,6 +9,11 @@ fn world_basis_and_view_rotation_follow_yxz_convention() {
     assert!(turned_forward.abs_diff_eq(-Vec3::X, 1e-6));
     let pitch = view_rotation(0.0, std::f32::consts::FRAC_PI_2);
     assert!((pitch * FORWARD).abs_diff_eq(Vec3::Y, 1e-6));
+    let combined = view_rotation(std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_4);
+    let expected = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+        * Quat::from_rotation_x(std::f32::consts::FRAC_PI_4);
+    assert!((combined * FORWARD).abs_diff_eq(expected * FORWARD, 1e-6));
+    assert!(view_rotation(0.0, 0.0).abs_diff_eq(Quat::IDENTITY, 1e-6));
 }
 
 #[test]
@@ -20,6 +25,11 @@ fn aabb_reports_center_size_and_closed_axis_segment_intersection() {
     assert!(bounds.intersects_axis_segment(Vec3::new(4.0, -1.0, 4.0), Vec3::new(5.0, -1.0, 4.0)));
     assert!(!bounds.intersects_axis_segment(Vec3::new(0.0, 2.0, 4.0), Vec3::new(1.0, 2.0, 4.0)));
     assert!(!bounds.intersects_axis_segment(Vec3::new(0.0, -1.0, 8.0), Vec3::new(1.0, -1.0, 8.0)));
+    // 反向端点、Z 轴与退化点线段。
+    assert!(bounds.intersects_axis_segment(Vec3::new(5.0, -1.0, 4.0), Vec3::new(4.0, -1.0, 4.0)));
+    assert!(bounds.intersects_axis_segment(Vec3::new(2.0, -1.0, 8.0), Vec3::new(2.0, -1.0, 7.0)));
+    assert!(bounds.intersects_axis_segment(Vec3::new(2.0, -1.0, 4.0), Vec3::new(2.0, -1.0, 4.0)));
+    assert!(!bounds.intersects_axis_segment(Vec3::new(2.0, -1.0, 9.0), Vec3::new(2.0, -1.0, 9.0)));
 }
 
 #[test]
@@ -89,5 +99,15 @@ fn sweeping_hits_thin_wall_and_allows_sliding_along_it() {
     assert_eq!(
         slide_xz(contact_m, half_size_m, Vec3::NEG_X, &[wall]),
         contact_m - Vec3::X
+    );
+    // Z 轴碰撞与零位移/仅 Y 位移快速路径。
+    let z_wall = Aabb::from_center_size(Vec3::new(0.0, 1.0, 2.0), Vec3::new(5.0, 2.0, 0.2));
+    assert!(
+        slide_xz(start_m, half_size_m, Vec3::new(0.0, 0.0, 4.0), &[z_wall])
+            .abs_diff_eq(Vec3::new(0.0, 1.0, 1.65), 1e-6)
+    );
+    assert_eq!(
+        slide_xz(start_m, half_size_m, Vec3::new(0.0, 3.0, 0.0), &[z_wall]),
+        start_m
     );
 }

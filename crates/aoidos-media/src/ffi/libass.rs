@@ -181,20 +181,15 @@ impl LibAssHandle {
                 let b = ((img.color >> 8) & 0xFF) as u8;
                 let color_alpha = 255_u32.saturating_sub(u32::from((img.color & 0xFF) as u8));
 
-                let mut rgba = vec![0_u8; total_bytes];
+                let mut rgba = Vec::with_capacity(total_bytes);
                 for row in 0..(height as usize) {
                     // SAFETY: bitmap 至少包含 height * stride 字节。
                     let src_row = unsafe {
                         std::slice::from_raw_parts(img.bitmap.add(row * src_stride), width as usize)
                     };
-                    let dst_row = &mut rgba[row * dst_stride..(row + 1) * dst_stride];
-                    for (col, &mask) in src_row.iter().enumerate() {
+                    for &mask in src_row {
                         let a = ((u32::from(mask) * color_alpha) / 255) as u8;
-                        let base = col * 4;
-                        dst_row[base] = r;
-                        dst_row[base + 1] = g;
-                        dst_row[base + 2] = b;
-                        dst_row[base + 3] = a;
+                        rgba.extend_from_slice(&[r, g, b, a]);
                     }
                 }
 

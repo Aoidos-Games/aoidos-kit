@@ -65,7 +65,7 @@ fn sdk_target_mapping_requires_a_published_host_architecture() {
     }
     assert_eq!(
         SdkTarget::current(),
-        SdkTarget::from_host_and_arch(aoidos_platform::host::HOST_OS, std::env::consts::ARCH)
+        SdkTarget::from_host_and_arch(yuki_platform::host::HOST_OS, std::env::consts::ARCH)
     );
 }
 

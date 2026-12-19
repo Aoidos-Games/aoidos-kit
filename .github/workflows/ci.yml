@@ -1,4 +1,4 @@
-# PR 与主分支推送门禁；计划诊断通过 workflow_call 扩展到三平台全量质量检查。
+# PR 与主分支推送门禁；定期诊断通过 workflow_call 扩展到三平台全量质量检查。
 name: CI
 
 on:
@@ -14,7 +14,7 @@ on:
   workflow_call:
     inputs:
       full-quality:
-        description: 在三平台运行完整 cargo quality
+        description: 在三平台运行完整质量检查
         type: boolean
         default: false
 
@@ -36,6 +36,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
+      rust: ${{ steps.plan.outputs.rust }}
       full_scope: ${{ steps.plan.outputs.full_scope }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
       hooks: ${{ steps.plan.outputs.hooks }}
@@ -46,34 +47,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
 
-      - uses: ./.github/actions/project-toolchain
-
-      - uses: ./.github/actions/rust-deps-cache
-        with:
-          profile: ci-check
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
 
       - name: Compute layered L1/L2 test scope
         id: plan
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          FULL_QUALITY: ${{ inputs.full-quality }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          FORCE_FULL: ${{ inputs.full-quality || github.event_name != 'pull_request' }}
         run: |
           set -euo pipefail
-          if [[ "$FULL_QUALITY" == "true" || "$EVENT_NAME" != "pull_request" ]]; then
-            cargo run --quiet --locked -p xtask -- test-plan --ci --force-full >> "$GITHUB_OUTPUT"
+          if [[ "$FORCE_FULL" == "true" ]]; then
+            cargo test-plan --ci --force-full >> "$GITHUB_OUTPUT"
           else
-            files=""
-            if ! files="$(git -c core.quotePath=false diff --no-renames --name-only "origin/${BASE_REF}...HEAD")"; then
-              files=""
-            fi
-            if [[ -n "$files" ]]; then
-              printf '%s\n' "$files"
-            fi | cargo run --quiet --locked -p xtask -- test-plan --ci >> "$GITHUB_OUTPUT"
+            cargo test-plan --ci --base "${BASE_SHA:?}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Publish scope summary
@@ -90,94 +80,99 @@ jobs:
             echo "- L2（反向依赖闭包）：\`$PACKAGES_L2\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  format-and-lint:
+  check:
     needs: [scope]
-    if: ${{ needs.scope.outputs.docs_only != 'true' }}
-    name: Format, layering, hooks and audit (ubuntu-24.04)
-    runs-on: ubuntu-24.04
+    if: ${{ needs.scope.outputs.rust == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: &runners ${{ fromJSON(inputs.full-quality && '["ubuntu-24.04","windows-2025","macos-26"]' || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/project-toolchain
+      - id: rust
+        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
         with:
           components: "rustfmt"
 
       - id: cache
-        uses: ./.github/actions/rust-deps-cache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
         with:
           profile: ci-check
 
-      - id: deny-cache
-        uses: ./.github/actions/cargo-tool-cache
+      - name: 准备锁定的宿主依赖
+        if: steps.rust.outputs.download-cache-hit != 'true'
+        shell: bash
+        run: |
+          host="$(rustc -vV | awk '/^host: / { print $2 }' | tr -d '\r')"
+          cargo fetch --locked --target "${host:?}"
+
+      - if: github.ref == 'refs/heads/main'
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        with:
+          mode: save
+          save-downloads: "true"
+          downloads-hit: ${{ steps.rust.outputs.download-cache-hit }}
+
+      - id: deny
+        if: runner.os == 'Linux'
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@91ad94673447dcf4463fb9b5e417443d4750df52
         with:
           tool: cargo-deny
 
-      - name: Check Rust formatting and workspace layering
-        if: ${{ !inputs.full-quality }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo format --check
-          cargo lint layering --check
+      - name: 准备审计工具
+        if: runner.os == 'Linux'
+        run: cargo provision --quality
 
-      - name: Check Git hook build
-        if: ${{ !inputs.full-quality && (needs.scope.outputs.full_scope == 'true' || needs.scope.outputs.hooks == 'true') }}
-        shell: bash
+      - if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        with:
+          tool: cargo-deny
+          mode: save
+          cache-hit: ${{ steps.deny.outputs.cache-hit }}
+
+      - run: cargo format --check
+      - run: cargo lint layering --check
+      - if: ${{ needs.scope.outputs.full_scope == 'true' || needs.scope.outputs.hooks == 'true' }}
         run: cargo hooks check
-
-      - name: Check RustSec advisories, licenses and dependency policy
-        shell: bash
+      - if: runner.os == 'Linux'
         run: cargo dependency-audit
 
-      - if: success()
-        uses: ./.github/actions/rust-deps-cache
+      - if: github.ref == 'refs/heads/main'
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
         with:
           profile: ci-check
           mode: save
           cache-hit: ${{ steps.cache.outputs.cache-hit }}
 
-      - if: ${{ !cancelled() }}
-        uses: ./.github/actions/cargo-tool-cache
-        with:
-          tool: cargo-deny
-          mode: save
-          cache-hit: ${{ steps.deny-cache.outputs.cache-hit }}
-
   clippy:
     needs: [scope]
-    if: ${{ !inputs.full-quality && needs.scope.outputs.packages != '[]' }}
-    name: Clippy (${{ matrix.package }}, ubuntu-24.04)
+    if: ${{ needs.scope.outputs.packages != '[]' }}
+    name: Clippy (${{ matrix.package }}, ${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
+        runner: *runners
         package: ${{ fromJSON(needs.scope.outputs.packages) }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/project-toolchain
+      - *checkout
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
         with:
           components: "clippy"
-
       - id: cache
-        uses: ./.github/actions/rust-deps-cache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
         with:
           profile: ci-clippy
-
-      - name: Run locked Clippy for ${{ matrix.package }}
-        shell: bash
-        env:
-          CLIPPY_PACKAGE: ${{ matrix.package }}
-        run: cargo lint clippy --package "$CLIPPY_PACKAGE" --check
-
-      - if: success() && matrix.package == 'xtask'
-        uses: ./.github/actions/rust-deps-cache
+      - run: cargo lint clippy --package "${{ matrix.package }}" --check
+      - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
         with:
           profile: ci-clippy
           mode: save
@@ -185,133 +180,74 @@ jobs:
 
   test-l1:
     needs: [scope]
-    if: ${{ !inputs.full-quality && needs.scope.outputs.packages_l1 != '[]' }}
+    if: ${{ needs.scope.outputs.packages_l1 != '[]' }}
     name: Test L1 (${{ matrix.package }}, ${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, windows-2025, macos-26]
+        runner: *runners
         package: ${{ fromJSON(needs.scope.outputs.packages_l1) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/project-toolchain
-
-      - uses: ./.github/actions/rust-deps-cache
+    steps: &tests
+      - *checkout
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - id: cache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
         with:
           profile: ci-test
-
-      - name: Run locked Rust tests for ${{ matrix.package }}
-        shell: bash
-        env:
-          TEST_PACKAGE: ${{ matrix.package }}
-        run: cargo run --quiet --locked -p xtask -- test-rust "$TEST_PACKAGE"
+      - run: cargo test-rust "${{ matrix.package }}"
+      - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        with:
+          profile: ci-test
+          mode: save
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
 
   test-l2:
     needs: [scope, test-l1]
     if: >-
-      !cancelled() && !inputs.full-quality
-      && needs.scope.result == 'success'
-      && needs.scope.outputs.packages_l2 != '[]'
-      && (needs.test-l1.result == 'success' || needs.test-l1.result == 'skipped')
+      !cancelled() && needs.scope.result == 'success' &&
+      (needs.test-l1.result == 'success' ||
+       (needs.scope.outputs.packages_l1 == '[]' && needs.test-l1.result == 'skipped')) &&
+      needs.scope.outputs.packages_l2 != '[]'
     name: Test L2 (${{ matrix.package }}, ${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, windows-2025, macos-26]
+        runner: *runners
         package: ${{ fromJSON(needs.scope.outputs.packages_l2) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - id: toolchain
-        uses: ./.github/actions/project-toolchain
-
-      - id: cache
-        uses: ./.github/actions/rust-deps-cache
-        with:
-          profile: ci-test
-
-      - name: Run locked Rust tests for ${{ matrix.package }}
-        shell: bash
-        env:
-          TEST_PACKAGE: ${{ matrix.package }}
-        run: cargo run --quiet --locked -p xtask -- test-rust "$TEST_PACKAGE"
-
-      - if: success() && matrix.package == 'xtask'
-        uses: ./.github/actions/rust-deps-cache
-        with:
-          profile: ci-test
-          mode: save
-          save-downloads: "true"
-          cache-hit: ${{ steps.cache.outputs.cache-hit }}
-          downloads-hit: ${{ steps.toolchain.outputs.download-cache-hit }}
-
-  full-quality:
-    needs: [scope]
-    if: ${{ inputs.full-quality }}
-    name: Full quality (${{ matrix.runner }})
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, windows-2025, macos-26]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - id: toolchain
-        uses: ./.github/actions/project-toolchain
-        with:
-          components: "all"
-
-      - id: cache
-        uses: ./.github/actions/rust-deps-cache
-        with:
-          profile: quality
-
-      - name: Run full cargo quality
-        shell: bash
-        run: cargo quality
-
-      - if: success()
-        uses: ./.github/actions/rust-deps-cache
-        with:
-          profile: quality
-          mode: save
-          save-downloads: "true"
-          cache-hit: ${{ steps.cache.outputs.cache-hit }}
-          downloads-hit: ${{ steps.toolchain.outputs.download-cache-hit }}
+    steps: *tests
 
   miri:
     needs: [scope]
-    if: ${{ inputs.full-quality || needs.scope.outputs.miri == 'true' }}
+    if: needs.scope.outputs.miri == 'true'
     name: Miri UB check (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - id: nightly
+        run: cargo provision --miri --cache-info >> "$GITHUB_OUTPUT"
+      - id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/project-toolchain
-
-      - uses: ./.github/actions/rust-deps-cache
+          key: ${{ steps.nightly.outputs.key }}
+          path: ${{ steps.nightly.outputs.path }}
+      - run: cargo provision --miri
+      - if: >-
+          steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' &&
+          contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          profile: ci-check
-
-      - name: Run Miri on pure Rust workspace crates
-        shell: bash
-        run: cargo ub-check
+          key: ${{ steps.nightly.outputs.key }}
+          path: ${{ steps.nightly.outputs.path }}
+      - name: Run Miri on workspace crates
+        run: cargo ub-check --isolated ${{ github.event_name == 'pull_request' && !inputs.full-quality && '--quick' || '' }}
 
   native-media:
     needs: [scope]
@@ -320,11 +256,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/project-toolchain
+      - *checkout
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
 
       - name: Fetch SDK v1.0.0 fixtures
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -335,24 +268,43 @@ jobs:
           path: target/sdk-source
           persist-credentials: false
 
+      - id: sdk-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/media-sdk
+          key: aoidos-sdk-media-macos-arm64-${{ hashFiles('.github/scripts/media-macos-arm64.sha256') }}
+
       - name: Verify SDK archives and run native tests
         shell: bash
         env:
           AOIDOS_AV1_FIXTURE_DIR: ${{ github.workspace }}/target/sdk-source/media-bridge/tests/fixtures
           AOIDOS_SDK_DIR: ${{ runner.temp }}/media-sdk
+          SDK_CACHE_HIT: ${{ steps.sdk-cache.outputs.cache-hit }}
         run: |
-          mkdir -p "$AOIDOS_SDK_DIR"
-          (
-            cd "$RUNNER_TEMP"
-            checksums="$GITHUB_WORKSPACE/.github/scripts/media-macos-arm64.sha256"
-            while read -r _ archive; do
-              curl --fail --location --retry 3 --output "$archive" \
-                "https://github.com/Aoidos-Games/aoidos-sdk/releases/download/v1.0.0/$archive"
-            done < "$checksums"
-            shasum -a 256 -c "$checksums"
-            while read -r _ archive; do
-              tar -xzf "$archive" --strip-components=1 -C "$AOIDOS_SDK_DIR"
-            done < "$checksums"
-          )
+          set -euo pipefail
+          if [[ "$SDK_CACHE_HIT" != "true" ]]; then
+            mkdir -p "$AOIDOS_SDK_DIR"
+            (
+              cd "$RUNNER_TEMP"
+              checksums="$GITHUB_WORKSPACE/.github/scripts/media-macos-arm64.sha256"
+              while read -r _ archive; do
+                curl --fail --location --retry 3 --output "$archive" \
+                  "https://github.com/Aoidos-Games/aoidos-sdk/releases/download/v1.0.0/$archive"
+              done < "$checksums"
+              shasum -a 256 -c "$checksums"
+              while read -r _ archive; do
+                tar -xzf "$archive" --strip-components=1 -C "$AOIDOS_SDK_DIR"
+              done < "$checksums"
+            )
+          fi
           export RUSTFLAGS="-C link-arg=-Wl,-rpath,$AOIDOS_SDK_DIR/lib"
           cargo test --locked -p aoidos-media --all-features -- --include-ignored
+
+      - if: >-
+          steps.sdk-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' &&
+          contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/media-sdk
+          key: aoidos-sdk-media-macos-arm64-${{ hashFiles('.github/scripts/media-macos-arm64.sha256') }}

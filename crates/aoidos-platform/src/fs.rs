@@ -55,11 +55,10 @@ pub fn canonical_directory(path: &Path) -> Result<PathBuf, ContainmentError> {
 /// # Errors
 /// 路径无法规范化或解析后越出 `canonical_root` 时返回错误。
 pub fn contained_path(canonical_root: &Path, path: &Path) -> Result<PathBuf, ContainmentError> {
-    let target = path.canonicalize().map_err(ContainmentError::Io)?;
-    if !target.starts_with(canonical_root) {
-        return Err(ContainmentError::OutsideRoot);
-    }
-    Ok(target)
+    yuki_platform::canonicalize_within(canonical_root, path).map_err(|error| match error {
+        yuki_platform::ContainmentError::Io(source) => ContainmentError::Io(source),
+        yuki_platform::ContainmentError::NotContained(_) => ContainmentError::OutsideRoot,
+    })
 }
 
 /// 判断两个路径在规范化后是否指向同一位置。
@@ -83,65 +82,8 @@ pub fn exists_without_following(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// 可用于比较文件替换前身份的设备号与 inode。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileIdentity {
-    device: u64,
-    inode: u64,
-}
-
-/// 从元数据读取文件身份；Unix 返回设备号和 inode，其他平台返回 `None`。
-pub fn file_identity(metadata: &fs::Metadata) -> Option<FileIdentity> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some(FileIdentity {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        })
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        None
-    }
-}
-
-/// 设置 Unix 文件权限；非 Unix 平台不修改权限并返回成功。
-///
-/// # Errors
-/// 路径不存在或权限修改失败时返回底层 I/O 错误。
-pub fn set_unix_mode(path: &Path, mode: u32) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(path)?.permissions();
-        permissions.set_mode(mode);
-        fs::set_permissions(path, permissions)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
-        Ok(())
-    }
-}
-
-/// 创建目录。Unix 在创建时应用 `mode`（受进程 umask 限制），其他平台使用默认目录权限。
-///
-/// # Errors
-/// 目标已存在或创建失败时返回底层 I/O 错误。
-pub fn create_dir_with_unix_mode(path: &Path, mode: u32) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(mode).create(path)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = mode;
-        fs::create_dir(path)
-    }
-}
+pub use yuki_platform::filesystem::{create_dir_with_unix_mode, set_unix_mode};
+pub use yuki_platform::{FileIdentity, file_identity};
 
 /// 删除已存在的单个文件；若目标不存在则视为空操作。
 ///
@@ -262,11 +204,13 @@ pub fn write_atomic_replace(target: &Path, contents: impl AsRef<[u8]>) -> io::Re
         }
     }
 
-    let mut guard = TempGuard(Some(temp_path.clone()));
+    let mut guard = TempGuard(Some(temp_path));
     file.write_all(contents.as_ref())?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&temp_path, target)?;
+    if let Some(path) = guard.0.as_deref() {
+        fs::rename(path, target)?;
+    }
     guard.0 = None;
     Ok(())
 }

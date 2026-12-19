@@ -68,6 +68,26 @@ fn audio_conversion_resamples_single_sample_and_multichannel_frames() -> Result<
     assert_eq!(three_channel.samples.len(), 2);
     assert!((three_channel.samples[0] - 0.0).abs() < 1e-6);
     assert!((three_channel.samples[1] - 0.4).abs() < 1e-6);
+
+    // 44.1kHz 非整数倍重采样与极高比率下限 1 采样钳位。
+    let cd_stereo = AudioPcmChunk {
+        pts: Pts::ZERO,
+        sample_rate: 44_100,
+        channels: 2,
+        samples: vec![0.2, 0.6, 0.4, 0.8, 0.6, 1.0, 0.8, 1.0, 1.0, 1.0],
+    }
+    .to_asr_pcm_16k_mono()?;
+    assert_eq!(cd_stereo.samples.len(), 2);
+    assert!((cd_stereo.samples[0] - 0.4).abs() < 1e-6);
+
+    let clamped = AudioPcmChunk {
+        pts: Pts::ZERO,
+        sample_rate: 192_000,
+        channels: 1,
+        samples: vec![0.25],
+    }
+    .to_asr_pcm_16k_mono()?;
+    assert_eq!(clamped.samples, [0.25]);
     Ok(())
 }
 
@@ -82,6 +102,18 @@ fn media_errors_expose_io_as_source_and_keep_variant_messages() {
 
     let variants = [
         (MediaError::InvalidSdkLock("bad line".into()), "bad line"),
+        (
+            MediaError::AbiMismatch {
+                expected: 1,
+                found: 2,
+            },
+            "2",
+        ),
+        (
+            MediaError::UnsupportedTarget("macos-x64".into()),
+            "macos-x64",
+        ),
+        (MediaError::UnsupportedPackage("unknown".into()), "unknown"),
         (MediaError::LibraryNotFound("libass".into()), "libass"),
         (MediaError::DecodeFailed("truncated".into()), "truncated"),
         (MediaError::SubtitleRenderFailed("empty".into()), "empty"),

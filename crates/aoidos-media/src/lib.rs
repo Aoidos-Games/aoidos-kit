@@ -32,7 +32,7 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use aoidos_platform::host::HostOs;
+    use yuki_platform::host::HostOs;
 
     use super::*;
 
@@ -137,6 +137,21 @@ mod tests {
         ));
         assert!(matches!(
             bad_rate.into_asr_pcm_16k_mono(),
+            Err(MediaError::UnsupportedFormat(_))
+        ));
+
+        let zero_channels = AudioPcmChunk {
+            pts: Pts::ZERO,
+            sample_rate: 16_000,
+            channels: 0,
+            samples: Vec::new(),
+        };
+        assert!(matches!(
+            zero_channels.to_asr_pcm_16k_mono(),
+            Err(MediaError::UnsupportedFormat(_))
+        ));
+        assert!(matches!(
+            zero_channels.into_asr_pcm_16k_mono(),
             Err(MediaError::UnsupportedFormat(_))
         ));
 
@@ -385,6 +400,13 @@ mod tests {
                 height: 1080
             })
         );
+        assert!(matches!(
+            renderer.set_canvas_size(AssCanvasSize {
+                width: 1920,
+                height: 0
+            }),
+            Err(MediaError::UnsupportedFormat(_))
+        ));
     }
 
     #[test]
@@ -395,6 +417,14 @@ mod tests {
             LibAssRenderer::new(AssCanvasSize {
                 width: 0,
                 height: 1
+            }),
+            Err(MediaError::UnsupportedFormat(_))
+        ));
+        #[cfg(not(feature = "native-libass"))]
+        assert!(matches!(
+            LibAssRenderer::new(AssCanvasSize {
+                width: 1,
+                height: 0
             }),
             Err(MediaError::UnsupportedFormat(_))
         ));

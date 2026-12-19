@@ -4,7 +4,7 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CString, c_char};
 use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::time::Duration;
@@ -133,18 +133,16 @@ pub(crate) fn verify_lgpl_runtime() -> Result<(), MediaError> {
 }
 
 fn c_char_buf_to_string(buf: &[c_char; 32]) -> String {
-    let bytes: Vec<u8> = buf
-        .iter()
-        .take_while(|&&ch| ch != 0)
-        .map(|&ch| ch as u8)
-        .collect();
-    CStr::from_bytes_until_nul(&[bytes.as_slice(), &[0]].concat())
-        .ok()
-        .and_then(|s| s.to_str().ok())
-        .map_or_else(
-            || String::from_utf8_lossy(&bytes).into_owned(),
-            str::to_owned,
-        )
+    let mut raw = [0_u8; 32];
+    let mut len = 0;
+    for &ch in buf {
+        if ch == 0 {
+            break;
+        }
+        raw[len] = ch as u8;
+        len += 1;
+    }
+    String::from_utf8_lossy(&raw[..len]).into_owned()
 }
 
 /// 具备 RAII 释放保障的 `aoidos_ffmpeg_bridge` 原生解码器句柄。

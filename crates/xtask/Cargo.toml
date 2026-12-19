@@ -1,8 +1,9 @@
 [package]
 name = "xtask"
-description = "Thin workspace runner binary for aoidos-kit backed by aoidos-xtask"
-version = "0.1.0"
+description = "Thin workspace runner binary for aoidos-kit backed by yuki-xtask"
+version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
@@ -13,7 +14,10 @@ name = "kit-git-hook"
 path = "../../.githooks/hooks.rs"
 
 [dependencies]
-aoidos-xtask = { path = "../aoidos-xtask" }
+yuki-xtask = { workspace = true }
+
+[dev-dependencies]
+yuki-platform = { workspace = true }
 
 [lints]
 workspace = true

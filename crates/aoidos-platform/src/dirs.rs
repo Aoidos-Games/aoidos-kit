@@ -3,31 +3,29 @@
 use std::env;
 use std::path::PathBuf;
 
+fn env_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name).map(PathBuf::from)
+}
+
 /// 返回当前系统的应用配置目录（如 `<config_base>/<app_name>`）。
 ///
 /// 环境变量缺失、非绝对路径或当前系统不受支持时返回 `None`。
 pub fn config_dir(app_name: &str) -> Option<PathBuf> {
-    config_dir_for(env::consts::OS, app_name, |name| {
-        env::var_os(name).map(PathBuf::from)
-    })
+    config_dir_for(env::consts::OS, app_name, env_path)
 }
 
 /// 返回当前系统的应用数据目录（如 `<data_base>/<app_name>`）。
 ///
 /// 环境变量缺失、非绝对路径或当前系统不受支持时返回 `None`。
 pub fn data_dir(app_name: &str) -> Option<PathBuf> {
-    data_dir_for(env::consts::OS, app_name, |name| {
-        env::var_os(name).map(PathBuf::from)
-    })
+    data_dir_for(env::consts::OS, app_name, env_path)
 }
 
 /// 返回当前系统的应用缓存目录（如 `<cache_base>/<app_name>`）。
 ///
 /// 环境变量缺失、非绝对路径或当前系统不受支持时返回 `None`。
 pub fn cache_dir(app_name: &str) -> Option<PathBuf> {
-    cache_dir_for(env::consts::OS, app_name, |name| {
-        env::var_os(name).map(PathBuf::from)
-    })
+    cache_dir_for(env::consts::OS, app_name, env_path)
 }
 
 /// 按指定操作系统与环境变量查询函数解析应用配置目录。
@@ -41,16 +39,23 @@ pub fn config_dir_for(
     lookup: impl Fn(&str) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
     let absolute = |name| lookup(name).filter(|path| path.is_absolute());
-    let base = match os {
+    let mut base = match os {
         "windows" => absolute("APPDATA")?,
-        "macos" => absolute("HOME")?
-            .join("Library")
-            .join("Application Support"),
-        "linux" => absolute("XDG_CONFIG_HOME")
-            .or_else(|| absolute("HOME").map(|home| home.join(".config")))?,
+        "macos" => {
+            let mut path = absolute("HOME")?;
+            path.push("Library");
+            path.push("Application Support");
+            path
+        }
+        "linux" => absolute("XDG_CONFIG_HOME").or_else(|| {
+            let mut home = absolute("HOME")?;
+            home.push(".config");
+            Some(home)
+        })?,
         _ => return None,
     };
-    Some(base.join(app_name))
+    base.push(app_name);
+    Some(base)
 }
 
 /// 按指定操作系统与环境变量查询函数解析应用数据目录。
@@ -64,16 +69,24 @@ pub fn data_dir_for(
     lookup: impl Fn(&str) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
     let absolute = |name| lookup(name).filter(|path| path.is_absolute());
-    let base = match os {
+    let mut base = match os {
         "windows" => absolute("LOCALAPPDATA")?,
-        "macos" => absolute("HOME")?
-            .join("Library")
-            .join("Application Support"),
-        "linux" => absolute("XDG_DATA_HOME")
-            .or_else(|| absolute("HOME").map(|home| home.join(".local").join("share")))?,
+        "macos" => {
+            let mut path = absolute("HOME")?;
+            path.push("Library");
+            path.push("Application Support");
+            path
+        }
+        "linux" => absolute("XDG_DATA_HOME").or_else(|| {
+            let mut home = absolute("HOME")?;
+            home.push(".local");
+            home.push("share");
+            Some(home)
+        })?,
         _ => return None,
     };
-    Some(base.join(app_name))
+    base.push(app_name);
+    Some(base)
 }
 
 /// 按指定操作系统与环境变量查询函数解析应用缓存目录。
@@ -88,17 +101,27 @@ pub fn cache_dir_for(
 ) -> Option<PathBuf> {
     let absolute = |name| lookup(name).filter(|path| path.is_absolute());
     match os {
-        "windows" => Some(absolute("LOCALAPPDATA")?.join(app_name).join("Cache")),
-        "macos" => Some(
-            absolute("HOME")?
-                .join("Library")
-                .join("Caches")
-                .join(app_name),
-        ),
+        "windows" => {
+            let mut path = absolute("LOCALAPPDATA")?;
+            path.push(app_name);
+            path.push("Cache");
+            Some(path)
+        }
+        "macos" => {
+            let mut path = absolute("HOME")?;
+            path.push("Library");
+            path.push("Caches");
+            path.push(app_name);
+            Some(path)
+        }
         "linux" => {
-            let base = absolute("XDG_CACHE_HOME")
-                .or_else(|| absolute("HOME").map(|home| home.join(".cache")))?;
-            Some(base.join(app_name))
+            let mut base = absolute("XDG_CACHE_HOME").or_else(|| {
+                let mut home = absolute("HOME")?;
+                home.push(".cache");
+                Some(home)
+            })?;
+            base.push(app_name);
+            Some(base)
         }
         _ => None,
     }

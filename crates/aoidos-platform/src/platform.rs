@@ -1,21 +1,19 @@
 //! 跨平台基础抽象：宿主信息、可移植相对路径、文件系统边界与权限、进程执行、换行规范化、系统标准目录，以及可选原生 OS 原语。
 //!
-//! 默认构建（`default = []`）仅依赖 Rust 标准库且零 `unsafe`，屏蔽 Windows、macOS 与 Linux
-//! 在宿主标识、路径分隔符、Windows 保留设备名、符号链接边界、原子替换写入、权限与进程启动、
-//! 行尾格式和标准用户目录上的差异。可选 feature 按需提供原生无覆盖发布（`file-publication`）、
-//! 进程崩溃日志（`crash-reporting`）与原生 SDK 发现（`sdk-discovery`）。
+//! 通用平台原语直接复用 `yuki-platform`，本 crate 仅保留 Aoidos 现有契约所需的
+//! 标准目录解析、可移植相对路径、换行规范化及文件系统辅助封装。
 
 #[cfg(all(feature = "crash-reporting", any(unix, windows)))]
-pub mod crash;
+pub use yuki_platform::crash;
 pub mod dirs;
 #[cfg(feature = "file-publication")]
-pub mod file_publication;
+pub use yuki_platform::file_publication;
 pub mod fs;
-pub mod host;
+pub use yuki_platform::host;
 pub mod path;
-pub mod process;
+pub use yuki_platform::process;
 #[cfg(feature = "sdk-discovery")]
-pub mod sdk;
+pub use yuki_platform::sdk;
 pub mod text;
 
 pub use dirs::{cache_dir, cache_dir_for, config_dir, config_dir_for, data_dir, data_dir_for};

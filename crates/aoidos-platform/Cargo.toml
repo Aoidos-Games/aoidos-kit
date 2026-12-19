@@ -1,8 +1,9 @@
 [package]
 name = "aoidos-platform"
 description = "Cross-platform host, paths, containment, process, text normalization, standard directories, and optional OS primitives for Aoidos applications"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
@@ -12,22 +13,15 @@ path = "src/platform.rs"
 
 [features]
 default = []
-file-publication = ["dep:rustix", "dep:windows-sys"]
-crash-reporting = ["dep:libc"]
-sdk-discovery = ["dep:cc"]
+file-publication = ["yuki-platform/file-publication"]
+crash-reporting = ["yuki-platform/crash-reporting"]
+sdk-discovery = ["yuki-platform/sdk-discovery"]
 
-[target.'cfg(unix)'.dependencies]
-libc = { version = "0.2", optional = true }
-
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "1.1.6", features = ["fs"], optional = true }
-
-[target.'cfg(windows)'.dependencies]
-cc = { version = "1.4.6", optional = true }
-windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"], optional = true }
+[dependencies]
+yuki-platform = { workspace = true }
 
 [lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 warnings = "deny"
 
 [lints.clippy]

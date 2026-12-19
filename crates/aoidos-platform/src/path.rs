@@ -42,7 +42,7 @@ impl PortablePath {
     /// 路径包含 `\`、`:`、控制字符、绝对前缀、`..` 或不含普通路径段时返回错误。
     pub fn parse(raw: &str) -> Result<Self, PortablePathError> {
         validate_segment(raw)?;
-        Self::from_relative_path(Path::new(raw))
+        Self::from_relative_path_inner(Path::new(raw), false)
     }
 
     /// 从宿主机相对路径转换为规范的 `/` 分隔可移植路径。
@@ -53,15 +53,27 @@ impl PortablePath {
     /// # Errors
     /// 路径包含非 UTF-8 段、非法字符、绝对前缀、`..` 或为空时返回错误。
     pub fn from_relative_path(path: &Path) -> Result<Self, PortablePathError> {
-        let mut segments = Vec::new();
+        Self::from_relative_path_inner(path, true)
+    }
+
+    fn from_relative_path_inner(
+        path: &Path,
+        check_segments: bool,
+    ) -> Result<Self, PortablePathError> {
+        let mut normalized = String::new();
         for component in path.components() {
             match component {
                 Component::Normal(part) => {
                     let text = part.to_str().ok_or_else(|| PortablePathError {
                         detail: "path must be valid UTF-8".to_owned(),
                     })?;
-                    validate_segment(text)?;
-                    segments.push(text);
+                    if check_segments {
+                        validate_segment(text)?;
+                    }
+                    if !normalized.is_empty() {
+                        normalized.push('/');
+                    }
+                    normalized.push_str(text);
                 }
                 Component::CurDir => {}
                 Component::Prefix(_) | Component::RootDir | Component::ParentDir => {
@@ -74,12 +86,12 @@ impl PortablePath {
                 }
             }
         }
-        if segments.is_empty() {
+        if normalized.is_empty() {
             return Err(PortablePathError {
                 detail: "path must not be empty".to_owned(),
             });
         }
-        Ok(Self(segments.join("/")))
+        Ok(Self(normalized))
     }
 
     /// 返回规范化后的 `/` 分隔字符串。
@@ -124,7 +136,11 @@ impl PortablePath {
 
     /// 拼接另一段可移植相对路径。
     pub fn join(&self, child: &Self) -> Self {
-        Self(format!("{}/{}", self.0, child.0))
+        let mut joined = String::with_capacity(self.0.len() + 1 + child.0.len());
+        joined.push_str(&self.0);
+        joined.push('/');
+        joined.push_str(&child.0);
+        Self(joined)
     }
 
     /// 转为宿主机原生分隔符的相对 [`PathBuf`]。
@@ -134,7 +150,8 @@ impl PortablePath {
 
     /// 拼接到宿主机根目录，返回宿主机 [`PathBuf`]。
     pub fn join_to(&self, root: &Path) -> PathBuf {
-        let mut target = root.to_path_buf();
+        let mut target = PathBuf::with_capacity(root.as_os_str().len() + 1 + self.0.len());
+        target.push(root);
         for segment in self.0.split('/') {
             target.push(segment);
         }
@@ -183,47 +200,28 @@ pub fn display_portable_path(path: &Path) -> String {
             }
             Component::CurDir => {}
             Component::Prefix(_) | Component::RootDir => {
-                return path.to_string_lossy().replace('\\', "/");
+                let cow = path.to_string_lossy();
+                return if cow.contains('\\') {
+                    cow.replace('\\', "/")
+                } else {
+                    cow.into_owned()
+                };
             }
         }
     }
     if formatted.is_empty() {
-        path.to_string_lossy().replace('\\', "/")
+        let cow = path.to_string_lossy();
+        if cow.contains('\\') {
+            cow.replace('\\', "/")
+        } else {
+            cow.into_owned()
+        }
     } else {
         formatted
     }
 }
 
-/// 判断完整 stem 是否命中传统 Windows DOS 设备名。
-///
-/// 输入须已按调用方既有规则切分 stem；函数仅执行 ASCII 大小写不敏感的精确匹配。
-pub fn is_dos_device_name(stem: &str) -> bool {
-    let stem = stem.to_ascii_uppercase();
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || stem
-            .strip_prefix("COM")
-            .or_else(|| stem.strip_prefix("LPT"))
-            .is_some_and(|suffix| {
-                matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
-            })
-}
-
-/// 判断完整 Windows 路径组件是否为保留设备名，包含带空格和上标数字的扩展写法。
-///
-/// 函数按首个点切分 stem、去除 stem 末尾空格并忽略 ASCII 大小写。
-pub fn is_windows_device_name(component: &str) -> bool {
-    let stem = component
-        .split_once('.')
-        .map_or(component, |(stem, _)| stem)
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    is_dos_device_name(&stem)
-        || matches!(stem.as_str(), "CONIN$" | "CONOUT$")
-        || stem
-            .strip_prefix("COM")
-            .or_else(|| stem.strip_prefix("LPT"))
-            .is_some_and(|suffix| matches!(suffix, "¹" | "²" | "³"))
-}
+pub use yuki_platform::{is_dos_device_name, is_windows_device_name};
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]

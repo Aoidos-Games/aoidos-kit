@@ -93,7 +93,7 @@ pub struct LibAssRenderer {
     #[cfg(feature = "native-libass")]
     inner: crate::ffi::libass::LibAssHandle,
     #[cfg(not(feature = "native-libass"))]
-    _canvas: AssCanvasSize,
+    _private: (),
 }
 
 impl std::fmt::Debug for LibAssRenderer {
@@ -130,7 +130,6 @@ impl AssRenderer for LibAssRenderer {
         }
         #[cfg(not(feature = "native-libass"))]
         {
-            self._canvas = size;
             Err(MediaError::LibraryNotFound(
                 "未启用 aoidos-media/native-libass feature".into(),
             ))

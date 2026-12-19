@@ -20,9 +20,17 @@ allow = [
 
 [bans]
 multiple-versions = "warn"
+# 本仓 Windows 绑定保持单一版本（当前仅 windows-sys 0.61.2、windows-link 0.2.1），
+# 避免在下游既有传递依赖（如 aoidos-historia 的 0.52/0.59/0.61）之外再引入新版本。
+deny = [
+    { crate = "windows-sys", deny-multiple-versions = true },
+    { crate = "windows-link", deny-multiple-versions = true },
+]
 wildcards = "deny"
 allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-git = ["https://github.com/Yuki-Nagori/yuki-kit"]
+required-git-spec = "rev"
