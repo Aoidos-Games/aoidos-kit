@@ -119,7 +119,7 @@ mod unix {
             Some(bytes) => bytes.as_slice(),
             None => {
                 let output = Command::new(env!("CARGO"))
-                    .args(["metadata", "--locked", "--offline", "--format-version", "1"])
+                    .args(["metadata", "--locked", "--format-version", "1"])
                     .output()?;
                 assert!(output.status.success(), "{output:?}");
                 METADATA.get_or_init(|| output.stdout).as_slice()
