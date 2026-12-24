@@ -50,7 +50,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
 
       - name: Compute layered L1/L2 test scope
         id: plan
@@ -96,7 +96,7 @@ jobs:
           persist-credentials: false
 
       - id: rust
-        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           components: "rustfmt"
 
@@ -163,7 +163,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           components: "clippy"
       - id: cache
@@ -191,7 +191,7 @@ jobs:
     timeout-minutes: 45
     steps: &tests
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
       - id: cache
         uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
         with:
@@ -229,7 +229,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
       - id: nightly
         run: cargo provision --miri --cache-info >> "$GITHUB_OUTPUT"
       - id: restore
@@ -257,7 +257,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
 
       - name: Fetch SDK v1.0.0 fixtures
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
