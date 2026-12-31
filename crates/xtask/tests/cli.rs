@@ -181,6 +181,7 @@ fn ci_test_plan_emits_l1_l2_json_and_miri_flag() -> Result {
     }
     for path in [
         ".github/actions/linux-apt-install/action.yml",
+        ".github/scripts/media-linux-x64.sha256",
         ".github/scripts/media-macos-arm64.sha256",
     ] {
         let shared = plan(&[], path.as_bytes())?;

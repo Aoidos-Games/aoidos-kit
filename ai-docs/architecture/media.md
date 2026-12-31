@@ -13,7 +13,7 @@
 | `libass` | ISC ASS/SSA 字幕光栅化库 |
 | `harfbuzz`、`freetype`、`fribidi` | `libass` 的文本塑形、字形光栅化与双向文本依赖 |
 
-Linux x64 的 `libass` 组件启用了 Fontconfig，但 SDK 归档不包含 `libfontconfig.so.1` 或字体。运行 `native-libass` 前需安装 `libfontconfig1` 运行时及至少一种可用字体；其他平台使用各自的系统字体提供器。
+Linux x64 的 v1.0.0 组件要求宿主提供 `libicuuc.so.74`、`libva.so.2` 和 `libva-drm.so.2`。`libass` 使用 Fontconfig，另需 `libfontconfig.so.1` 和至少一种可用字体。其他平台使用各自的系统字体提供器。
 
 消费方从 `manifest.json` 取得匹配 `win-x64`、`linux-x64` 或 `macos-arm64` 的归档名与 SHA-256，校验后把各组件内的 `bin/`、`lib/`、`include/` 等目录合并到同一个前缀。`AOIDOS_SDK_DIR` 指向该组装前缀；`AOIDOS_SDK_MEDIA_LIB_DIR` 可显式覆盖构建脚本使用的链接库目录。Windows 运行时优先查找 `bin/`，Unix 平台动态库位于 `lib/`。
 

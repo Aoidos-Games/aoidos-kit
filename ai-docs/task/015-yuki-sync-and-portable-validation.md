@@ -23,13 +23,19 @@
 
 | Windows x64 验证 | 结果 |
 | --- | --- |
-| `cargo quality`、`cargo verify-changed --base origin/main` | 均通过。工作区 61 项，另运行平台全 feature 17 项。沙箱不能创建可执行文件硬链接，首次嵌套调用报错 5。在正常硬链接环境离线复验通过。 |
+| `cargo quality`、`cargo verify-changed --base origin/main` | 均通过。工作区 62 项，另运行平台全 feature 17 项。沙箱不能创建可执行文件硬链接，首次嵌套调用报错 5。在正常硬链接环境离线复验通过。 |
 | `cargo ub-check --isolated`、`cargo doc --locked --workspace --all-features --no-deps` | 完整 Miri 47 项通过，两个二进制构建通过。rustdoc 以 `-D warnings` 通过。 |
 | `cargo dependency-audit`、全目标全 feature `cargo tree --duplicates` | 四项通过。6 项允许但未命中的许可证提示，未发现重复包。 |
 | `cargo test --locked -p aoidos-media --all-features -- --include-ignored` | 核对 aoidos-sdk v1.0.0 清单与六个 win-x64 组件摘要，样片来自 `b2fa0e5184f52c59ce43057269cc22ff520ea9ee` 的 `media-bridge/tests/fixtures`。29 项单测与 5 项原生回归通过。 |
 | `cargo coverage`、包含原生样片的补测 | 未配置 SDK 时链接缺少 `aoidos_ffmpeg_bridge.lib`。设置 SDK 和 DLL 路径后，默认 1573/2141 行（73.5%，低于 85% 参考值）。同一 `cargo-llvm-cov 0.9.1` 命令加 `-- --include-ignored`，同口径 1846/2141 行（86.2%）。Windows 不执行 Unix 的 shell 替身测试。 |
 | `cargo +1.100.0 check --locked --workspace --all-targets --all-features` | 最低 Rust 版本检查通过。 |
 | 工作流 | actionlint 1.17.1、PyYAML 解析、Action 输入和固定点核对通过。远端三平台结果由 PR 记录。 |
+
+## 普通 CI 仅使用 Linux
+
+按追加要求，常规 PR 与主分支推送的所有作业都在 Ubuntu 24.04 上执行。保留原生媒体测试，用同版 Linux 组件和现有样片运行，定期和手动完整诊断额外验证 macOS。依据 SDK v1.0.0 的 `manifest.json`（SHA-256 `f715870f217f687c4b75c3dc2098988bbe356f77f9ebf79d07b7d4580f4ea13a`）核对两平台 12 个归档名与摘要。Linux 6 个归档已下载并校验，WSL 链接检查识别出 ICU 74 和 VA-API 系统依赖。Ubuntu 按需安装缺失包。缓存键由平台及其清单内容共同决定，命中后仍执行测试。
+
+补充验证包括工作流解析、普通与完整矩阵断言、两个清单各自变更时触发媒体验证、`cargo quality`、`cargo verify-changed --base origin/main` 和 actionlint。Linux 实际执行交由 GitHub 的 Ubuntu runner 核验。两名原分领域评审（`gpt-6.1-terra`，medium）复核新增 CI、测试和文档，指出完整原生矩阵需同时断言 Linux 和 macOS。已补足两个完整矩阵的断言。WSL Bash 验证脚本语法以及已安装、缺单库和缺全部依赖三种分支。原终审代理复核 31 个文件的完整差异，未发现阻塞问题。
 
 ## 性能对照
 

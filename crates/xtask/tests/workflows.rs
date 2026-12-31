@@ -7,6 +7,46 @@ const CI: &str = include_str!("../../../.github/workflows/ci.yml");
 const INSTALL: &str = include_str!("../../../.github/actions/linux-apt-install/action.yml");
 
 #[test]
+fn regular_ci_uses_linux_and_full_diagnostics_keep_both_media_targets() -> Result {
+    let mut matrices = 0;
+    for line in CI.lines().map(str::trim) {
+        if let Some(runner) = line.strip_prefix("runs-on: ") {
+            assert!(
+                matches!(runner, "ubuntu-24.04" | "${{ matrix.runner }}"),
+                "{line}"
+            );
+        }
+        if let Some(matrix) = line.strip_prefix("runner: ") {
+            if matrix == "*runners" {
+                continue;
+            }
+            let (full, regular) = matrix.split_once(" || ").ok_or("缺少普通 CI 平台")?;
+            let targets = if matrix.starts_with("&runners ") {
+                r#"["ubuntu-24.04","windows-2025","macos-26"]"#
+            } else {
+                r#"["ubuntu-24.04","macos-26"]"#
+            };
+            assert!(
+                full.ends_with(&format!("inputs.full-quality && '{targets}'")),
+                "{line}"
+            );
+            assert_eq!(regular, r#"'["ubuntu-24.04"]') }}"#);
+            matrices += 1;
+        }
+    }
+    assert_eq!(matrices, 2);
+    let (_, native) = CI.split_once("  native-media:").ok_or("缺少原生回归")?;
+    assert!(native.contains("matrix.runner == 'macos-26' && 'macos-arm64' || 'linux-x64'"));
+    assert!(
+        native.contains("hashFiles(format('.github/scripts/media-{0}.sha256', env.SDK_TARGET))")
+    );
+    assert!(
+        native.contains("checksums=\"$GITHUB_WORKSPACE/.github/scripts/media-$SDK_TARGET.sha256\"")
+    );
+    Ok(())
+}
+
+#[test]
 fn cargo_and_shared_actions_pin_one_yuki_revision() -> Result {
     let revision = |name: &str| {
         MANIFEST

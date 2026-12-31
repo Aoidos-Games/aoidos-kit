@@ -269,8 +269,14 @@ jobs:
   native-media:
     needs: [scope]
     if: ${{ inputs.full-quality || contains(fromJSON(needs.scope.outputs.packages), 'aoidos-media') }}
-    name: Native media regression (macOS arm64)
-    runs-on: macos-26
+    name: Native media regression (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.full-quality && '["ubuntu-24.04","macos-26"]' || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      SDK_TARGET: ${{ matrix.runner == 'macos-26' && 'macos-arm64' || 'linux-x64' }}
     timeout-minutes: 20
     steps:
       - *checkout
@@ -285,11 +291,31 @@ jobs:
           path: target/sdk-source
           persist-credentials: false
 
+      - id: runtime
+        if: runner.os == 'Linux'
+        name: Check Linux media libraries and fonts
+        shell: bash
+        run: |
+          missing=()
+          for package in libicu74 libva2 libva-drm2; do
+            if [[ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null)" != installed ]]; then
+              missing+=("$package")
+            fi
+          done
+          if ! command -v fc-match >/dev/null || [[ ! -r "$(fc-match -f '%{file}' sans-serif)" ]]; then
+            missing+=(fontconfig fonts-dejavu-core)
+          fi
+          echo "packages=${missing[*]}" >> "$GITHUB_OUTPUT"
+      - if: steps.runtime.outputs.packages != ''
+        uses: ./.github/actions/linux-apt-install
+        with:
+          packages: ${{ steps.runtime.outputs.packages }}
+
       - id: sdk-cache
         uses: Yuki-Nagori/yuki-kit/.github/actions/path-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           path: ${{ runner.temp }}/media-sdk
-          key: aoidos-sdk-media-macos-arm64-${{ hashFiles('.github/scripts/media-macos-arm64.sha256') }}
+          key: &sdk-key aoidos-sdk-media-${{ env.SDK_TARGET }}-${{ hashFiles(format('.github/scripts/media-{0}.sha256', env.SDK_TARGET)) }}
 
       - id: native-sdk
         name: Verify SDK archives and run native tests
@@ -304,18 +330,26 @@ jobs:
             mkdir -p "$AOIDOS_SDK_DIR"
             (
               cd "$RUNNER_TEMP"
-              checksums="$GITHUB_WORKSPACE/.github/scripts/media-macos-arm64.sha256"
+              checksums="$GITHUB_WORKSPACE/.github/scripts/media-$SDK_TARGET.sha256"
               while read -r _ archive; do
                 curl --fail --location --retry 3 --output "$archive" \
                   "https://github.com/Aoidos-Games/aoidos-sdk/releases/download/v1.0.0/$archive"
               done < "$checksums"
-              shasum -a 256 -c "$checksums"
+              if [[ "$RUNNER_OS" == Linux ]]; then
+                sha256sum -c "$checksums"
+              else
+                shasum -a 256 -c "$checksums"
+              fi
               while read -r _ archive; do
                 tar -xzf "$archive" --strip-components=1 -C "$AOIDOS_SDK_DIR"
               done < "$checksums"
             )
           fi
-          export RUSTFLAGS="-C link-arg=-Wl,-rpath,$AOIDOS_SDK_DIR/lib"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export LD_LIBRARY_PATH="$AOIDOS_SDK_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          else
+            export RUSTFLAGS="-C link-arg=-Wl,-rpath,$AOIDOS_SDK_DIR/lib"
+          fi
           cargo test --locked -p aoidos-media --all-features -- --include-ignored
 
       - if: >-
@@ -328,4 +362,4 @@ jobs:
           cache-hit: ${{ steps.sdk-cache.outputs.cache-hit }}
           ready: ${{ steps.native-sdk.outcome == 'success' }}
           path: ${{ runner.temp }}/media-sdk
-          key: aoidos-sdk-media-macos-arm64-${{ hashFiles('.github/scripts/media-macos-arm64.sha256') }}
+          key: *sdk-key
