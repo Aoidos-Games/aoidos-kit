@@ -26,6 +26,15 @@ fn rejects_invalid_commands_before_starting_tools() -> Result {
         ("test-plan --force-full", "未知参数"),
         ("test-plan --ci --unknown", "未知参数"),
         ("test-rust", "未知 test-rust 参数"),
+        ("test-rust missing-pkg", "未知 workspace 包：missing-pkg"),
+        (
+            "lint clippy --package missing-pkg --check",
+            "未知 workspace 包：missing-pkg",
+        ),
+        (
+            "test-features aoidos-platform typo",
+            "未知 workspace 包：typo",
+        ),
         ("test-rust --workspace extra", "未知 test-rust 参数"),
         ("verify-changed --all", "未知参数"),
         ("quality extra", "不接受额外参数"),
@@ -103,6 +112,89 @@ fn pre_commit_checks_the_current_branch_and_fails_outside_a_repository() -> Resu
     Ok(())
 }
 
+#[test]
+fn cache_info_exposes_repo_relative_paths_without_provisioning() -> Result {
+    for (flag, prefix, directory) in [
+        ("--miri", "miri-", ".toolchain/miri"),
+        ("--quality", "cargo-", ".toolchain/tools/cargo-deny"),
+    ] {
+        let output = Command::new(XTASK)
+            .args(["provision", flag, "--cache-info"])
+            .env("PATH", "")
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout)?;
+        let mut lines = stdout.lines();
+        let key = lines
+            .next()
+            .and_then(|s| s.strip_prefix("key="))
+            .ok_or("缺少缓存键")?;
+        let path = lines
+            .next()
+            .and_then(|s| s.strip_prefix("path="))
+            .ok_or("缺少缓存目录")?;
+        assert!(key.starts_with(prefix), "{key}");
+        assert!(std::path::Path::new(path).starts_with(directory), "{path}");
+        assert_eq!(lines.next(), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn ci_test_plan_emits_l1_l2_json_and_miri_flag() -> Result {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    // 使用真实锁定的工作区，在所有宿主上核对命令行、标准输入与输出的交接。
+    let plan = |args: &[&str], paths: &[u8]| -> Result<String> {
+        let mut child = Command::new(XTASK)
+            .args(["test-plan", "--ci"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().ok_or("缺少标准输入")?.write_all(paths)?;
+        let output = child.wait_with_output()?;
+        assert!(output.status.success(), "{output:?}");
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    let package = plan(&[], b"crates/aoidos-platform/src/path.rs\n")?;
+    for line in [
+        "full_scope=false",
+        "packages_l1=[\"aoidos-platform\"]",
+        "packages_l2=[]",
+        "miri=true",
+    ] {
+        assert!(package.lines().any(|item| item == line), "{package}");
+    }
+
+    for args in [&["--force-full"][..], &[]] {
+        let full = plan(args, b"")?;
+        assert!(full.contains("full_scope=true\n"), "{full}");
+        assert!(full.contains("packages_l1=[]\n"), "{full}");
+        assert!(full.contains("miri=true\n"), "{full}");
+    }
+    let docs = plan(&[], b"README.md\nLICENSE\n")?;
+    for line in ["docs_only=true", "packages=[]", "miri=false"] {
+        assert!(docs.lines().any(|item| item == line), "{docs}");
+    }
+    for path in [
+        ".github/actions/linux-apt-install/action.yml",
+        ".github/scripts/media-macos-arm64.sha256",
+    ] {
+        let shared = plan(&[], path.as_bytes())?;
+        assert!(shared.contains("full_scope=true\n"), "{shared}");
+        assert!(
+            shared
+                .lines()
+                .any(|line| line.starts_with("packages=") && line.contains("aoidos-media")),
+            "{shared}"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -152,7 +244,8 @@ esac
         let mut cmd = Command::new(XTASK);
         cmd.env("CASE", temp.path())
             .env("PATH", temp.path())
-            .env_remove("FAIL");
+            .env_remove("FAIL")
+            .env_remove("CHANGED");
         cmd
     }
 
@@ -233,18 +326,6 @@ esac
     }
 
     #[test]
-    fn unknown_selection_fails_before_running_any_tests() -> Result {
-        let temp = fixture()?;
-        let output = cli(&temp)
-            .args(["test-features", "aoidos-platform", "typo"])
-            .output()?;
-        assert_eq!(output.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("未知 workspace 包：typo"));
-        assert!(!temp.path().join("trace").exists());
-        Ok(())
-    }
-
-    #[test]
     fn planner_output_matches_incremental_execution() -> Result {
         let temp = fixture()?;
         let git = temp.path().join("git");
@@ -253,13 +334,26 @@ esac
             r#"#!/bin/sh
 case "$1" in
     rev-parse) test "$4" = 'base^{tree}' || exit 42; echo tree ;;
-    diff) printf 'crates/aoidos-foundation/src/foundation.rs\0' ;;
-    ls-files) printf 'README.md\0' ;;
+    diff|ls-files) if [ "${CHANGED:-}" = clean ]; then exit 0; fi
+        if [ "$1" = diff ]; then
+            printf '%s\0' "${CHANGED:-crates/aoidos-foundation/src/foundation.rs}"
+        else
+            printf 'README.md\0'
+        fi ;;
     *) exit 41 ;;
 esac
 "#,
         )?;
         fs::set_permissions(git, fs::Permissions::from_mode(0o755))?;
+        let clean = cli(&temp)
+            .args(["verify-changed", "--base", "base"])
+            .env("CHANGED", "clean")
+            .output()?;
+        assert!(clean.status.success(), "{clean:?}");
+        assert!(
+            !temp.path().join("trace").exists(),
+            "干净工作树不应调用 Cargo"
+        );
         let output = cli(&temp).args(["test-plan", "--base", "base"]).output()?;
         assert!(output.status.success(), "{output:?}");
         assert_eq!(
@@ -278,77 +372,37 @@ esac
             "{log}"
         );
         assert!(
-            log.ends_with("test\0--locked\0--all-features\0-p\0aoidos-foundation\0\n"),
+            log.ends_with("test\0--locked\0-p\0aoidos-foundation\0\n"),
             "{log}"
         );
-        Ok(())
-    }
 
-    #[test]
-    fn ci_test_plan_emits_l1_l2_json_and_miri_flag() -> Result {
-        use std::io::Write;
-        use std::process::Stdio;
-
-        let temp = fixture()?;
-        let mut child = cli(&temp)
-            .args(["test-plan", "--ci"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or("missing stdin")?
-            .write_all(b"crates/aoidos-platform/src/lib.rs\n")?;
-        let output = child.wait_with_output()?;
-        assert!(output.status.success(), "{output:?}");
-        let stdout = String::from_utf8(output.stdout)?;
-        assert!(stdout.contains("full_scope=false\n"), "{stdout}");
-        assert!(
-            stdout.contains("packages_l1=[\"aoidos-platform\"]\n"),
-            "{stdout}"
+        // 全量回退也只给可移植包追加全 feature 链接，并且分层与规划只读一次元数据。
+        let trace = temp.path().join("trace");
+        fs::remove_file(&trace)?;
+        let full = cli(&temp)
+            .args(["verify-changed", "--base", "base"])
+            .env("CHANGED", "Cargo.lock")
+            .output()?;
+        assert!(full.status.success(), "{full:?}");
+        let log = fs::read_to_string(&trace)?;
+        assert_eq!(log.matches("metadata ").count(), 1, "{log}");
+        let mut tests = test_commands(&log);
+        assert_eq!(tests.next(), Some("--locked\0--workspace\0"));
+        assert_eq!(
+            tests.map(feature_test_package).collect::<Vec<_>>(),
+            ["aoidos-platform"]
         );
-        assert!(stdout.contains("packages_l2=[]\n"), "{stdout}");
-        assert!(stdout.contains("miri=true\n"), "{stdout}");
 
-        let forced = cli(&temp)
-            .args(["test-plan", "--ci", "--force-full"])
+        fs::remove_file(&trace)?;
+        let failed = cli(&temp)
+            .args(["verify-changed", "--base", "base"])
+            .env("CHANGED", "crates/aoidos-media/src/types/pcm.rs")
+            .env("FAIL", "clippy")
             .output()?;
-        assert!(forced.status.success(), "{forced:?}");
-        let forced_out = String::from_utf8(forced.stdout)?;
-        assert!(forced_out.contains("full_scope=true\n"), "{forced_out}");
-        assert!(forced_out.contains("packages_l1=[]\n"), "{forced_out}");
-        assert!(forced_out.contains("miri=true\n"), "{forced_out}");
-
-        // 空 stdin 回退全工作区。
-        let empty = cli(&temp)
-            .args(["test-plan", "--ci"])
-            .stdin(Stdio::null())
-            .output()?;
-        assert!(empty.status.success(), "{empty:?}");
-        let empty_out = String::from_utf8(empty.stdout)?;
-        assert!(empty_out.contains("full_scope=true\n"), "{empty_out}");
-        assert!(empty_out.contains("miri=true\n"), "{empty_out}");
-
-        // 纯文档变更跳过 Miri 与 Rust 包。
-        let mut docs_child = cli(&temp)
-            .args(["test-plan", "--ci"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        docs_child
-            .stdin
-            .take()
-            .ok_or("missing stdin")?
-            .write_all(b"README.md\nLICENSE\n")?;
-        let docs = docs_child.wait_with_output()?;
-        assert!(docs.status.success(), "{docs:?}");
-        let docs_out = String::from_utf8(docs.stdout)?;
-        assert!(docs_out.contains("docs_only=true\n"), "{docs_out}");
-        assert!(docs_out.contains("packages=[]\n"), "{docs_out}");
-        assert!(docs_out.contains("miri=false\n"), "{docs_out}");
+        assert_eq!(failed.status.code(), Some(37));
+        let log = fs::read_to_string(&trace)?;
+        assert!(log.contains("clippy --locked -p aoidos-media --all-features"));
+        assert!(test_commands(&log).next().is_none());
         Ok(())
     }
 
@@ -411,17 +465,6 @@ esac
         );
         assert!(trace.contains("test\0--locked\0--workspace\0\n"), "{trace}");
 
-        for args in [
-            &["test-rust", "missing-pkg"][..],
-            &["lint", "clippy", "--package", "missing-pkg", "--check"][..],
-        ] {
-            let unknown = cli(&temp).args(args).output()?;
-            assert_eq!(unknown.status.code(), Some(1), "{args:?}");
-            assert!(
-                String::from_utf8_lossy(&unknown.stderr).contains("未知 workspace 包：missing-pkg"),
-                "{args:?}"
-            );
-        }
         Ok(())
     }
 

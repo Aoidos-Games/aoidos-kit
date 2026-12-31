@@ -1,11 +1,12 @@
 //! `aoidos-kit` 工作区开发调度入口（薄包装，核心逻辑复用 `yuki-xtask`）。
 
+mod policy;
+
 use std::env;
 use std::io::{self, BufRead};
 use std::process::ExitCode;
 
-use yuki_xtask::diagnostics::{self, MiriHome, MiriMode, MiriSpec};
-use yuki_xtask::layering::{self, LayerSpec, LayeringPolicy};
+use yuki_xtask::diagnostics::{self, MiriHome, MiriMode};
 use yuki_xtask::paths::Project;
 use yuki_xtask::provision::{Provision, Tool};
 use yuki_xtask::tools::CARGO_DENY;
@@ -14,92 +15,15 @@ use yuki_xtask::{
     run_rust_tests_locked, test_scope,
 };
 
-const XTASK_PACKAGE: &str = "xtask";
-const HOOK_BINARY: &str = "kit-git-hook";
+use policy::{
+    CI_POLICY, HOOK_BINARY, MIRI_SPEC, PORTABLE_FEATURE_PACKAGES, XTASK_PACKAGE, check_layers,
+    validate_packages,
+};
+
 const COVERAGE_BASELINE_PCT: f64 = 85.0;
-const PORTABLE_FEATURE_PACKAGES: [&str; 1] = ["aoidos-platform"];
-const MIRI_PACKAGES: &[&str] = &["aoidos-platform", "aoidos-foundation", "aoidos-media"];
-
-// 与 ai-docs/standards/layering.md 的允许边一同维护。
-const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
-    layers: &[
-        LayerSpec {
-            package: "aoidos-platform",
-            rank: 1,
-            allowed: &[],
-            zero_required_dependencies: false,
-        },
-        LayerSpec {
-            package: "aoidos-foundation",
-            rank: 1,
-            allowed: &[],
-            zero_required_dependencies: false,
-        },
-        LayerSpec {
-            package: "aoidos-media",
-            rank: 2,
-            allowed: &[],
-            zero_required_dependencies: false,
-        },
-        LayerSpec {
-            package: "xtask",
-            rank: 5,
-            allowed: &[],
-            zero_required_dependencies: false,
-        },
-    ],
-    forbidden_engine_prefixes: &["bevy", "slint", "wgpu", "ffmpeg-next"],
-    max_engine_free_rank: 3,
-    forbidden_product_prefixes: &["historia-", "echo-"],
-};
-
-const CI_POLICY: test_scope::CiPolicy<'static> = test_scope::CiPolicy {
-    independent_paths: &[".github/scripts/"],
-    miri_packages: MIRI_PACKAGES,
-};
-
-const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: MIRI_PACKAGES,
-    bin_targets: &[(XTASK_PACKAGE, XTASK_PACKAGE), (XTASK_PACKAGE, HOOK_BINARY)],
-};
 
 fn main() -> ExitCode {
     report_exit(dispatch())
-}
-
-fn check_layers(project: &Project) -> Result {
-    let resolved = yuki_xtask::metadata::load_resolved_locked(project)?;
-    let workspace = yuki_xtask::metadata::parse_workspace_metadata(&resolved)?;
-    check_workspace_path_dependencies(&workspace)?;
-    layering::validate_metadata_with_resolved(&workspace, &resolved, &LAYERING_POLICY)
-        .map_err(|error| format!("Cargo 分层检查失败：\n{error}").into())
-}
-
-// 路径依赖只允许指向本仓成员，防止意外引入工作区外本地路径。
-fn check_workspace_path_dependencies(
-    workspace: &yuki_xtask::metadata::WorkspaceMetadata,
-) -> Result {
-    let members: std::collections::HashMap<_, _> = workspace
-        .packages
-        .iter()
-        .map(|member| (member.name.as_str(), member.directory.as_path()))
-        .collect();
-    for package in &workspace.packages {
-        for dependency in &package.dependencies {
-            if let Some(path) = &dependency.path
-                && members.get(dependency.name.as_str()) != Some(&path.as_path())
-            {
-                return Err(format!(
-                    "{} 引用了工作区外的路径依赖 {} ({})",
-                    package.name,
-                    dependency.name,
-                    path.display()
-                )
-                .into());
-            }
-        }
-    }
-    Ok(())
 }
 
 fn dispatch() -> Result {
@@ -178,13 +102,7 @@ fn dispatch() -> Result {
             diagnostics::dependency_audit(&project, "deny.toml")
         }
         Some("test-plan") => run_test_plan(&project, &args[1..]),
-        Some("verify-changed") => test_scope::verify_changed(
-            &project,
-            parse_base_flag(&args[1..])?,
-            &LAYERING_POLICY,
-            XTASK_PACKAGE,
-            HOOK_BINARY,
-        ),
+        Some("verify-changed") => policy::verify_changed(&project, parse_base_flag(&args[1..])?),
         Some("hooks") => match &args[1..] {
             [sub] if sub == "install" => hooks::install(&project, XTASK_PACKAGE, HOOK_BINARY, true),
             [sub] if sub == "check" => {
@@ -274,19 +192,6 @@ fn run_test_plan(project: &Project, args: &[String]) -> Result {
         ),
     };
     CI_POLICY.write_ci_plan(project, &paths, force_full, io::stdout().lock())?;
-    Ok(())
-}
-
-fn validate_packages(selected: &[String]) -> Result {
-    for package in selected {
-        if !LAYERING_POLICY
-            .layers
-            .iter()
-            .any(|layer| layer.package == package)
-        {
-            return Err(format!("未知 workspace 包：{package}").into());
-        }
-    }
     Ok(())
 }
 

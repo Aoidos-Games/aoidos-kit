@@ -27,7 +27,10 @@ impl fmt::Display for PortablePathError {
 impl Error for PortablePathError {}
 
 fn validate_segment(segment: &str) -> Result<(), PortablePathError> {
-    if segment.contains(['\\', ':']) || segment.chars().any(char::is_control) {
+    if segment
+        .chars()
+        .any(|ch| matches!(ch, '\\' | ':') || ch.is_control())
+    {
         return Err(PortablePathError {
             detail: format!("path must be a portable relative path: {segment:?}"),
         });
@@ -42,6 +45,10 @@ impl PortablePath {
     /// 路径包含 `\`、`:`、控制字符、绝对前缀、`..` 或不含普通路径段时返回错误。
     pub fn parse(raw: &str) -> Result<Self, PortablePathError> {
         validate_segment(raw)?;
+        // 已拒绝盘符、反斜杠和控制字符。规范路径只需复制一次。
+        if raw.split('/').all(|part| !matches!(part, "" | "." | "..")) {
+            return Ok(Self(raw.to_owned()));
+        }
         Self::from_relative_path_inner(Path::new(raw), false)
     }
 
@@ -60,7 +67,7 @@ impl PortablePath {
         path: &Path,
         check_segments: bool,
     ) -> Result<Self, PortablePathError> {
-        let mut normalized = String::new();
+        let mut normalized = String::with_capacity(path.as_os_str().len());
         for component in path.components() {
             match component {
                 Component::Normal(part) => {
@@ -117,8 +124,7 @@ impl PortablePath {
 
     /// 返回最后一段路径的扩展名（不含 `.`）。
     pub fn extension(&self) -> Option<&str> {
-        let file_name = self.0.rsplit('/').next()?;
-        let (stem, ext) = file_name.rsplit_once('.')?;
+        let (stem, ext) = self.file_name().rsplit_once('.')?;
         if stem.is_empty() || ext.is_empty() {
             return None;
         }
@@ -145,11 +151,14 @@ impl PortablePath {
 
     /// 转为宿主机原生分隔符的相对 [`PathBuf`]。
     pub fn to_host_path(&self) -> PathBuf {
-        self.0.split('/').collect()
+        self.join_to(Path::new(""))
     }
 
     /// 拼接到宿主机根目录，返回宿主机 [`PathBuf`]。
     pub fn join_to(&self, root: &Path) -> PathBuf {
+        if std::path::MAIN_SEPARATOR == '/' {
+            return root.join(&self.0);
+        }
         let mut target = PathBuf::with_capacity(root.as_os_str().len() + 1 + self.0.len());
         target.push(root);
         for segment in self.0.split('/') {
@@ -186,28 +195,16 @@ pub fn display_portable_path(path: &Path) -> String {
     let mut formatted = String::new();
     for component in path.components() {
         match component {
-            Component::Normal(part) => {
-                if !formatted.is_empty() {
-                    formatted.push('/');
-                }
-                formatted.push_str(&part.to_string_lossy());
-            }
-            Component::ParentDir => {
-                if !formatted.is_empty() {
-                    formatted.push('/');
-                }
-                formatted.push_str("..");
-            }
-            Component::CurDir => {}
-            Component::Prefix(_) | Component::RootDir => {
-                let cow = path.to_string_lossy();
-                return if cow.contains('\\') {
-                    cow.replace('\\', "/")
-                } else {
-                    cow.into_owned()
-                };
-            }
+            Component::CurDir => continue,
+            Component::Prefix(_) | Component::RootDir => break,
+            Component::Normal(_) | Component::ParentDir => {}
         }
+        if formatted.is_empty() {
+            formatted.reserve(path.as_os_str().len());
+        } else {
+            formatted.push('/');
+        }
+        formatted.push_str(&component.as_os_str().to_string_lossy());
     }
     if formatted.is_empty() {
         let cow = path.to_string_lossy();
@@ -283,6 +280,7 @@ mod tests {
             ("C:main.luau", "portable relative path"),
             ("scenes/story/main\0.luau", "portable relative path"),
             ("scenes/story/main\n.luau", "portable relative path"),
+            ("scenes/\u{85}main.luau", "portable relative path"),
         ] {
             let error = PortablePath::parse(invalid)
                 .expect_err(&format!("expected rejection for {invalid:?}"));
@@ -290,6 +288,26 @@ mod tests {
                 error.to_string().contains(expected_fragment),
                 "unexpected error for {invalid:?}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn normalized_and_redundant_separators_agree_with_host_paths() {
+        for name in ["v1", "多字节/故事/.../场景.toml", "a/.name/b..c", "a/🗺/x."] {
+            let redundant = format!("./{}//", name.replace('/', "//./"));
+            let path = PortablePath::parse(name).expect("valid path");
+            assert_eq!(path.as_str(), name);
+            assert_eq!(PortablePath::parse(&redundant).expect("normalize"), path);
+            let host = path.to_host_path();
+            assert_eq!(
+                host.as_os_str(),
+                name.replace('/', std::path::MAIN_SEPARATOR_STR).as_str()
+            );
+            assert_eq!(
+                PortablePath::from_relative_path(&host).expect("host path"),
+                path
+            );
+            assert_eq!(display_portable_path(&host), name);
         }
     }
 

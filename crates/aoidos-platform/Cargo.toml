@@ -20,10 +20,5 @@ sdk-discovery = ["yuki-platform/sdk-discovery"]
 [dependencies]
 yuki-platform = { workspace = true }
 
-[lints.rust]
-unsafe_code = "forbid"
-warnings = "deny"
-
-[lints.clippy]
-expect_used = "deny"
-unwrap_used = "deny"
+[lints]
+workspace = true

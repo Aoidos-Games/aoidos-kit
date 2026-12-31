@@ -2,13 +2,14 @@
 //!
 //! 本模块不暴露任何 FFmpeg 或 `libass` 裸指针/C 类型，供上层产品仓以纯安全 Rust 消费。
 
-use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::io;
 use std::time::Duration;
 
 use yuki_platform::host::HostOs;
+
+mod pcm;
 
 /// 媒体展示时间戳（Presentation Timestamp），单位为微秒。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -208,147 +209,6 @@ pub struct AudioPcmChunk {
     pub sample_rate: u32,
     pub channels: u16,
     pub samples: Vec<f32>,
-}
-
-impl AudioPcmChunk {
-    /// 目标 AI 语音识别标准采样率（16kHz）。
-    pub const ASR_TARGET_SAMPLE_RATE: u32 = 16_000;
-
-    /// 借用交错 `f32` PCM 并转换为 16 kHz 单声道。
-    ///
-    /// # Errors
-    ///
-    /// 采样率或声道数为零，或样本数与声道数不对齐时，返回 [`MediaError::UnsupportedFormat`]。
-    pub fn to_asr_pcm_16k_mono(&self) -> Result<Self, MediaError> {
-        Self::convert_asr_pcm(
-            self.pts,
-            self.sample_rate,
-            self.channels,
-            Cow::Borrowed(&self.samples),
-        )
-    }
-
-    /// 消耗交错 `f32` PCM 并转换为 16 kHz 单声道，目标格式的输入直接复用样本缓冲区。
-    ///
-    /// # Errors
-    ///
-    /// 采样率或声道数为零，或样本数与声道数不对齐时，返回 [`MediaError::UnsupportedFormat`]。
-    pub fn into_asr_pcm_16k_mono(self) -> Result<Self, MediaError> {
-        Self::convert_asr_pcm(
-            self.pts,
-            self.sample_rate,
-            self.channels,
-            Cow::Owned(self.samples),
-        )
-    }
-
-    fn convert_asr_pcm(
-        pts: Pts,
-        sample_rate: u32,
-        channels: u16,
-        samples: Cow<'_, [f32]>,
-    ) -> Result<Self, MediaError> {
-        if sample_rate == 0 || channels == 0 {
-            return Err(MediaError::UnsupportedFormat(
-                "音频采样率与声道数必须大于 0".into(),
-            ));
-        }
-        let ch = usize::from(channels);
-        if !samples.len().is_multiple_of(ch) {
-            return Err(MediaError::UnsupportedFormat(
-                "交错 PCM 采样长度与声道数不对齐".into(),
-            ));
-        }
-
-        let frame_count = samples.len() / ch;
-
-        // 目标格式且已是单声道时，零拷贝直接返回已有样本缓冲区。
-        if frame_count == 0 || (sample_rate == Self::ASR_TARGET_SAMPLE_RATE && ch == 1) {
-            return Ok(Self {
-                pts,
-                sample_rate: Self::ASR_TARGET_SAMPLE_RATE,
-                channels: 1,
-                samples: if frame_count == 0 {
-                    Vec::new()
-                } else {
-                    samples.into_owned()
-                },
-            });
-        }
-
-        let inv = 1.0_f32 / f32::from(channels);
-
-        // 仅需混音为单声道、无需重采样时单次分配输出。
-        if sample_rate == Self::ASR_TARGET_SAMPLE_RATE {
-            let mono = samples
-                .chunks_exact(ch)
-                .map(|frame| frame.iter().copied().sum::<f32>() * inv)
-                .collect();
-            return Ok(Self {
-                pts,
-                sample_rate: Self::ASR_TARGET_SAMPLE_RATE,
-                channels: 1,
-                samples: mono,
-            });
-        }
-
-        // 融合声道混音与线性插值重采样，避免中间 mono 缓冲区分配。
-        let ratio = f64::from(sample_rate) / f64::from(Self::ASR_TARGET_SAMPLE_RATE);
-        let out_len = ((frame_count as f64) / ratio).round().max(1.0) as usize;
-        let mut resampled = Vec::with_capacity(out_len);
-        let last_idx = frame_count - 1;
-
-        if ch == 1 {
-            for i in 0..out_len {
-                let src_pos = (i as f64) * ratio;
-                let idx0 = (src_pos.floor() as usize).min(last_idx);
-                let idx1 = (idx0 + 1).min(last_idx);
-                let frac = (src_pos - (idx0 as f64)).clamp(0.0, 1.0) as f32;
-                let s0 = samples[idx0];
-                let s1 = samples[idx1];
-                resampled.push(s0 * (1.0 - frac) + s1 * frac);
-            }
-        } else {
-            let mix_frame = |frame_idx: usize| -> f32 {
-                let start = frame_idx * ch;
-                samples[start..start + ch].iter().copied().sum::<f32>() * inv
-            };
-            // 缓存最近计算的帧值，避免相邻输出采样重复对同一源帧混音。
-            let mut cached: Option<(usize, f32)> = None;
-            let mut cached_next: Option<(usize, f32)> = None;
-            for i in 0..out_len {
-                let src_pos = (i as f64) * ratio;
-                let idx0 = (src_pos.floor() as usize).min(last_idx);
-                let idx1 = (idx0 + 1).min(last_idx);
-                let frac = (src_pos - (idx0 as f64)).clamp(0.0, 1.0) as f32;
-                let s0 = match (cached, cached_next) {
-                    (Some((idx, val)), _) if idx == idx0 => val,
-                    (_, Some((idx, val))) if idx == idx0 => val,
-                    _ => mix_frame(idx0),
-                };
-                cached = Some((idx0, s0));
-                let s1 = if idx1 == idx0 {
-                    s0
-                } else if let Some((idx, val)) = cached_next
-                    && idx == idx1
-                {
-                    val
-                } else {
-                    let val = mix_frame(idx1);
-                    cached_next = Some((idx1, val));
-                    val
-                };
-                resampled.push(s0 * (1.0 - frac) + s1 * frac);
-            }
-        }
-
-        Ok(Self {
-            pts,
-            sample_rate: Self::ASR_TARGET_SAMPLE_RATE,
-            channels: 1,
-            samples: resampled,
-        })
-    }
 }
 
 /// 单个光栅化后的 ASS/SSA 特效字幕 RGBA8 位图切片，可直接上传至 `wgpu` 纹理叠加。

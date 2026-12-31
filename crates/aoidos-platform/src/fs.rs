@@ -218,43 +218,23 @@ pub fn write_atomic_replace(target: &Path, contents: impl AsRef<[u8]>) -> io::Re
 #[cfg(all(test, not(miri)))]
 #[allow(clippy::expect_used)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use yuki_platform::staging::Staging;
 
     use super::*;
 
-    struct Scratch(PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn new_scratch() -> Scratch {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        loop {
-            let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "aoidos-platform-fs-test-{}-{serial}",
-                std::process::id()
-            ));
-            match fs::create_dir(&dir) {
-                Ok(()) => return Scratch(dir),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create scratch dir: {error}"),
-            }
-        }
+    fn new_scratch() -> Staging {
+        Staging::create(&std::env::temp_dir(), "aoidos-platform-fs").expect("create scratch dir")
     }
 
     #[test]
     fn validates_canonical_directory_containment_and_equality() {
         let scratch = new_scratch();
-        let nested = scratch.0.join("nested");
+        let nested = scratch.path().join("nested");
         fs::create_dir(&nested).expect("create nested dir");
         let file = nested.join("data.txt");
         fs::write(&file, "ok").expect("write file");
 
-        let root = canonical_directory(&scratch.0).expect("canonical root");
+        let root = canonical_directory(scratch.path()).expect("canonical root");
         assert!(matches!(
             canonical_directory(&file),
             Err(ContainmentError::NotDirectory)
@@ -272,12 +252,12 @@ mod tests {
 
         let root_scratch = new_scratch();
         let outside_scratch = new_scratch();
-        let outside_file = outside_scratch.0.join("secret.txt");
+        let outside_file = outside_scratch.path().join("secret.txt");
         fs::write(&outside_file, "secret").expect("write outside file");
-        let link = root_scratch.0.join("escape.txt");
+        let link = root_scratch.path().join("escape.txt");
         symlink(&outside_file, &link).expect("create symlink");
 
-        let root = canonical_directory(&root_scratch.0).expect("canonical root");
+        let root = canonical_directory(root_scratch.path()).expect("canonical root");
         assert!(exists_without_following(&link).expect("symlink exists"));
         assert!(matches!(
             contained_path(&root, &link),
@@ -288,7 +268,7 @@ mod tests {
     #[test]
     fn creates_directory_with_unix_mode_and_reads_file_identity() {
         let scratch = new_scratch();
-        let private_dir = scratch.0.join("private");
+        let private_dir = scratch.path().join("private");
         create_dir_with_unix_mode(&private_dir, 0o700).expect("create private dir");
         let file = private_dir.join("data.txt");
         fs::write(&file, "ok").expect("write file");
@@ -318,13 +298,13 @@ mod tests {
     #[test]
     fn file_lock_waits_for_owners_and_keeps_its_marker() {
         let scratch = new_scratch();
-        let path = scratch.0.join("tool.lock");
+        let path = scratch.path().join("tool.lock");
         fs::write(&path, b"existing marker").expect("create lock marker");
         let lock = FileLock::acquire(&path, Duration::ZERO).expect("lock existing marker");
         let timeout = FileLock::acquire(&path, Duration::from_millis(5))
             .expect_err("second owner must time out");
         assert_eq!(timeout.kind(), io::ErrorKind::TimedOut);
-        let _other = FileLock::acquire(&scratch.0.join("other.lock"), Duration::ZERO)
+        let _other = FileLock::acquire(&scratch.path().join("other.lock"), Duration::ZERO)
             .expect("different marker remains available");
         drop(lock);
         assert_eq!(fs::read(&path).expect("marker remains"), b"existing marker");
@@ -335,7 +315,7 @@ mod tests {
     #[test]
     fn file_lock_drop_unlocks_while_a_cloned_descriptor_remains_open() {
         let scratch = new_scratch();
-        let path = scratch.0.join("cloned.lock");
+        let path = scratch.path().join("cloned.lock");
         let lock = FileLock::acquire(&path, Duration::ZERO).expect("acquire lock");
         let duplicate = lock.file.try_clone().expect("clone lock descriptor");
 
@@ -349,7 +329,7 @@ mod tests {
     #[test]
     fn writes_atomically_and_removes_if_exists() {
         let scratch = new_scratch();
-        let target = scratch.0.join("state.json");
+        let target = scratch.path().join("state.json");
         write_atomic_replace(&target, b"v1").expect("write v1");
         assert_eq!(fs::read(&target).expect("read v1"), b"v1");
         write_atomic_replace(&target, b"v2").expect("replace v2");
@@ -359,7 +339,7 @@ mod tests {
         remove_file_if_exists(&target).expect("remove missing file is noop");
         assert!(!target.exists());
 
-        let dir = scratch.0.join("sub");
+        let dir = scratch.path().join("sub");
         fs::create_dir(&dir).expect("create sub");
         remove_dir_all_if_exists(&dir).expect("remove existing dir");
         remove_dir_all_if_exists(&dir).expect("remove missing dir is noop");
@@ -369,7 +349,7 @@ mod tests {
     #[test]
     fn cleans_temporary_file_when_replace_rename_fails() {
         let scratch = new_scratch();
-        let target = scratch.0.join("state.json");
+        let target = scratch.path().join("state.json");
         fs::create_dir(&target).expect("create directory at target path");
         let marker = target.join("keep.txt");
         fs::write(&marker, b"original target contents").expect("write target contents");
@@ -381,7 +361,7 @@ mod tests {
             fs::read(&marker).expect("read original contents"),
             b"original target contents"
         );
-        let entries = fs::read_dir(&scratch.0)
+        let entries = fs::read_dir(scratch.path())
             .expect("list scratch directory")
             .map(|entry| entry.expect("read directory entry").path())
             .collect::<Vec<_>>();
