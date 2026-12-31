@@ -16,7 +16,7 @@ use yuki_xtask::{
 };
 
 use policy::{
-    CI_POLICY, HOOK_BINARY, MIRI_SPEC, PORTABLE_FEATURE_PACKAGES, XTASK_PACKAGE, check_layers,
+    CI_POLICY, HOOK_BINARY, PORTABLE_FEATURE_PACKAGES, XTASK_PACKAGE, check_layers,
     validate_packages,
 };
 
@@ -82,16 +82,20 @@ fn dispatch() -> Result {
         Some("ub-check") => {
             let mut mode = MiriMode::Full;
             let mut home = MiriHome::Shared;
+            let mut packages = None;
             for flag in &args[1..] {
                 match flag.as_str() {
                     "--quick" if mode == MiriMode::Full => mode = MiriMode::Quick,
                     "--isolated" if home == MiriHome::Shared => home = MiriHome::Isolated,
+                    flag if packages.is_none() && flag.starts_with("--packages=") => {
+                        packages = flag.strip_prefix("--packages=");
+                    }
                     _ => {
                         return Err(format!("未知或重复 ub-check 参数：{flag}\n{}", usage()).into());
                     }
                 }
             }
-            home.run(&project, mode, &MIRI_SPEC)
+            policy::with_miri_targets(packages, |targets| home.run(&project, mode, targets))
         }
         Some("coverage") => {
             reject_extra_args("coverage", &args[1..])?;
@@ -203,7 +207,7 @@ fn usage() -> &'static str {
      - cargo provision [--cache-info <单个工具> | --quality --coverage --miri]\n\
      - cargo run --locked -p xtask -- test-features [package ...]\n\
      - cargo test-rust <--workspace | package ...>\n\
-     - cargo ub-check [--quick] [--isolated]\n\
+     - cargo ub-check [--quick] [--isolated] [--packages=<pkg,...>]\n\
      - cargo coverage\n\
      - cargo dependency-audit\n\
      - cargo test-plan [--ci [--force-full | --base <ref>] | --base <ref>]\n\

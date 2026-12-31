@@ -11,7 +11,7 @@
 
 | 工作流 / 触发 | 当前检查 |
 | --- | --- |
-| [ci.yml](../../.github/workflows/ci.yml)（PR、主分支推送） | 跳过纯 Markdown 与根目录 `LICENSE`。`scope` 以 `fetch-depth: 2` 检出，执行 `cargo test-plan --ci --base "${BASE_SHA}"`（主分支推送 `--force-full`）。普通 PR 和主分支推送仅使用 `ubuntu-24.04`，运行 `check`（格式、分层与路径依赖边界、按需 hooks、Linux 依赖审计）、按包并行 `clippy`、`test-l1` → `test-l2`（`cargo test-rust`）及 `miri`（隔离 nightly，PR 使用 `--quick`，主分支使用完整模式）；`native-media` 在影响 `aoidos-media` 时使用 Linux x64 SDK。 |
+| [ci.yml](../../.github/workflows/ci.yml)（PR、主分支推送） | 跳过纯 Markdown 与根目录 `LICENSE`。`scope` 以 `fetch-depth: 2` 检出，执行 `cargo test-plan --ci --base "${BASE_SHA}"`（主分支推送 `--force-full`）。普通 PR 和主分支推送仅使用 `ubuntu-24.04`，运行 `check`（格式、分层与路径依赖边界、按需 hooks、Linux 依赖审计）、按包并行 `clippy`、`test-l1` → `test-l2`（`cargo test-rust`）及 `miri`（隔离 nightly，`--packages` 接收 L1/L2 包并集，PR 使用 `--quick`，主分支使用全包完整模式）；`native-media` 在影响 `aoidos-media` 时使用 Linux x64 SDK。 |
 | [weekly.yml](../../.github/workflows/weekly.yml)（调度、手动触发） | 每月 2 日与 16 日北京时间 01:33 调用同一 CI 工作流并启用 `full-quality: true`，扩展至 `ubuntu-24.04`、`windows-2025`、`macos-26` 三平台全量矩阵，Miri 运行完整模式，`native-media` 同时覆盖 Linux x64 和 macOS arm64。 |
 | [dependabot.yml](../../.github/dependabot.yml)（每周） | 检查 Cargo 与 GitHub Actions 更新。将同一上游的 yuki-kit Action 归组，更新时仍需同步 Cargo 的固定提交。 |
 

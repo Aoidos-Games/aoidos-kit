@@ -37,3 +37,4 @@
 | 013 | [分层测试规划（L1/L2）与组织级可复用 GitHub Actions](task/013-layered-ci-and-reusable-actions.md) | `done` | 004、012 | `aoidos-xtask` 拆分 L1/L2 变更规划与 `--locked` 按包执行接口，统一组织级 `.github/actions/*`，并在 `aoidos-kit` 落地 L1 → L2 并行 CI 与脚本清理 |
 | 014 | [迁移基础能力至 `yuki-kit` 并优化 CI 与剩余 crate](task/014-yuki-kit-migration-and-optimization.md) | `implemented` | 013 | `xtask` 迁移至 `yuki-xtask`、删除 `aoidos-xtask`、`aoidos-platform`/`aoidos-media` 复用 `yuki-platform`、优化 CI 与剩余 crate 性能 |
 | 015 | [同步 yuki-kit、统一可移植验证与优化路径和音频处理](task/015-yuki-sync-and-portable-validation.md) | `implemented` | 014 | 统一 Git 提交与缓存入口，校验增量测试边界，优化可移植路径、换行和 PCM |
+| 016 | [按受影响包执行 Miri](task/016-miri-package-selection.md) | `implemented` | 015 | 复用两层测试包并集，分别选取库和所属二进制，保留全量入口 |

@@ -13,4 +13,4 @@
 | 变更分级、分领域检查与独立评审 | [验证与评审](validation-and-review.md) |
 | Git、分支、提交、PR 与钩子 | [提交规范](commits.md) |
 | 仓库文件、产物忽略与文档维护 | [仓库文件与文档维护](repository.md) |
-| 三平台测试、Miri 与依赖审计 CI | [持续集成](ci.md) |
+| 按包选测、Miri 与定期三平台验证 | [持续集成](ci.md) |
