@@ -263,8 +263,10 @@ jobs:
           ready: ${{ steps.miri-provision.outcome == 'success' }}
           key: ${{ steps.nightly.outputs.key }}
           path: ${{ steps.nightly.outputs.path }}
-      - name: Run Miri on workspace crates
-        run: cargo ub-check --isolated ${{ github.event_name == 'pull_request' && !inputs.full-quality && '--quick' || '' }}
+      - name: Run Miri on selected packages
+        env:
+          PACKAGES: ${{ join(fromJSON(needs.scope.outputs.packages), ',') }}
+        run: cargo ub-check --isolated --packages="$PACKAGES" ${{ github.event_name == 'pull_request' && !inputs.full-quality && '--quick' || '' }}
 
   native-media:
     needs: [scope]

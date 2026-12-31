@@ -17,7 +17,7 @@
 | `cargo quality` | 依次执行只读格式、分层检查、Clippy、锁定全工作区与 `aoidos-platform` 全 feature 测试，以及 Git hook 构建校验。 |
 | `cargo provision [--cache-info] [--quality] [--coverage] [--miri]` | 按需准备锁定的 `cargo-deny`、覆盖率工具或隔离 Miri 工具链，或输出缓存键与目录。 |
 | `cargo test-rust <--workspace \| package ...>` | 以 `--locked` 对全工作区或指定包依次执行 `cargo check --benches`、`cargo test` 与可移植 `--all-features` 测试。 |
-| `cargo ub-check [--quick] [--isolated]` | 使用固定 nightly 的 Miri 检查库与 `xtask` 二进制目标；`--quick` 加速 PR 检查，`--isolated` 使用独立工具链目录便于 CI 缓存。 |
+| `cargo ub-check [--quick] [--isolated] [--packages=<包名,...>]` | 固定 nightly 的 Miri 默认检查全部库和二进制。`--packages=aoidos-platform,xtask` 只检查平台库、调度器与 Git hook。空包名、重复项、未知包或重复选项在启动工具链前报错。`--quick` 为 Miri 子进程设置 `YUKI_MIRI_SMALL=1`，本仓当前测试仍使用原尺寸夹具。`--isolated` 使用独立工具链目录。 |
 | `cargo coverage` | 准备[原生 SDK](../architecture/media.md) 后，按需安装锁定的 `cargo-llvm-cov`，以全 feature 生成按 crate 与全仓的 [行覆盖率基线报告](testing.md)。 |
 | `cargo dependency-audit` | 按 `deny.toml` 检查 RustSec 公告、许可证、`required-git-spec = "rev"`、Windows 绑定单版本与依赖来源。 |
 | `cargo test-plan [--ci [--force-full \| --base <ref>] \| --base <ref>]` | 按改动文件与 Cargo 反向依赖闭包计算并打印最小验证范围；`--ci` 输出 `$GITHUB_OUTPUT` 格式的 L1/L2 JSON 数组与 `miri` 标志。 |

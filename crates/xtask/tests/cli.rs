@@ -40,6 +40,17 @@ fn rejects_invalid_commands_before_starting_tools() -> Result {
         ("quality extra", "不接受额外参数"),
         ("coverage extra", "不接受额外参数"),
         ("ub-check extra", "未知或重复 ub-check 参数"),
+        ("ub-check --packages=", "Miri 包名不能为空"),
+        ("ub-check --packages=aoidos-media,", "Miri 包名不能为空"),
+        (
+            "ub-check --packages=aoidos-media,unknown",
+            "未知 Miri 包：unknown",
+        ),
+        ("ub-check --packages=xtask,xtask", "重复的 Miri 包：xtask"),
+        (
+            "ub-check --packages=xtask --packages=aoidos-media",
+            "未知或重复 ub-check 参数",
+        ),
         ("ub-check --quick --quick", "未知或重复 ub-check 参数"),
         ("ub-check --isolated --isolated", "未知或重复 ub-check 参数"),
         ("provision --unknown", "未知或重复 provision 参数"),
@@ -162,6 +173,7 @@ fn ci_test_plan_emits_l1_l2_json_and_miri_flag() -> Result {
     let package = plan(&[], b"crates/aoidos-platform/src/path.rs\n")?;
     for line in [
         "full_scope=false",
+        "packages=[\"aoidos-platform\"]",
         "packages_l1=[\"aoidos-platform\"]",
         "packages_l2=[]",
         "miri=true",
@@ -169,11 +181,26 @@ fn ci_test_plan_emits_l1_l2_json_and_miri_flag() -> Result {
         assert!(package.lines().any(|item| item == line), "{package}");
     }
 
+    let assert_full = |output: &str| {
+        for expected in [
+            "full_scope=true",
+            r#"packages=["aoidos-foundation","aoidos-media","aoidos-platform","xtask"]"#,
+            "packages_l1=[]",
+            r#"packages_l2=["aoidos-foundation","aoidos-media","aoidos-platform","xtask"]"#,
+            "miri=true",
+        ] {
+            assert!(
+                output.lines().any(|line| line == expected),
+                "缺少 {expected}，实际计划为 {output}"
+            );
+        }
+    };
     for args in [&["--force-full"][..], &[]] {
-        let full = plan(args, b"")?;
-        assert!(full.contains("full_scope=true\n"), "{full}");
-        assert!(full.contains("packages_l1=[]\n"), "{full}");
-        assert!(full.contains("miri=true\n"), "{full}");
+        assert_full(&plan(args, b"")?);
+    }
+    let tools = plan(&[], b"crates/xtask/src/policy.rs\n")?;
+    for line in ["packages=[\"xtask\"]", "miri=true"] {
+        assert!(tools.lines().any(|item| item == line), "{tools}");
     }
     let docs = plan(&[], b"README.md\nLICENSE\n")?;
     for line in ["docs_only=true", "packages=[]", "miri=false"] {
@@ -184,14 +211,7 @@ fn ci_test_plan_emits_l1_l2_json_and_miri_flag() -> Result {
         ".github/scripts/media-linux-x64.sha256",
         ".github/scripts/media-macos-arm64.sha256",
     ] {
-        let shared = plan(&[], path.as_bytes())?;
-        assert!(shared.contains("full_scope=true\n"), "{shared}");
-        assert!(
-            shared
-                .lines()
-                .any(|line| line.starts_with("packages=") && line.contains("aoidos-media")),
-            "{shared}"
-        );
+        assert_full(&plan(&[], path.as_bytes())?);
     }
     Ok(())
 }

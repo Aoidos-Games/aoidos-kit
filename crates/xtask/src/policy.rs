@@ -1,5 +1,10 @@
 //! 本仓的分层、可移植 feature、变更检查与 Miri 目标。通用解析和调度复用 yuki-xtask。
 
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeSet;
+
 use yuki_xtask::diagnostics::MiriSpec;
 use yuki_xtask::layering::{self, LayerSpec, LayeringPolicy};
 use yuki_xtask::metadata::{self, WorkspaceMetadata};
@@ -33,15 +38,59 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
     forbidden_product_prefixes: &["historia-", "echo-"],
 };
 
-pub(super) const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
+const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
     lib_packages: &["aoidos-platform", "aoidos-foundation", "aoidos-media"],
     bin_targets: &[(XTASK_PACKAGE, XTASK_PACKAGE), (XTASK_PACKAGE, HOOK_BINARY)],
 };
 
 pub(super) const CI_POLICY: test_scope::CiPolicy<'static> = test_scope::CiPolicy {
     independent_paths: &[],
-    miri_packages: MIRI_SPEC.lib_packages,
+    // 所有成员都有可解释执行的单测，xtask 的两个二进制共享同一个包名。
+    miri_packages: &[],
 };
+
+// 选包只缩小测试范围。未指定时保留完整检查，显式的空列表或拼写错误都必须失败。
+pub(super) fn with_miri_targets(
+    packages: Option<&str>,
+    run: impl FnOnce(&MiriSpec<'_>) -> Result,
+) -> Result {
+    let Some(packages) = packages else {
+        return run(&MIRI_SPEC);
+    };
+    let mut selected = BTreeSet::new();
+    for name in packages.split(',') {
+        if name.is_empty() {
+            return Err("Miri 包名不能为空".into());
+        }
+        if !MIRI_SPEC.lib_packages.contains(&name)
+            && !MIRI_SPEC
+                .bin_targets
+                .iter()
+                .any(|&(package, _)| package == name)
+        {
+            return Err(format!("未知 Miri 包：{name}").into());
+        }
+        if !selected.insert(name) {
+            return Err(format!("重复的 Miri 包：{name}").into());
+        }
+    }
+    let libraries = MIRI_SPEC
+        .lib_packages
+        .iter()
+        .copied()
+        .filter(|name| selected.contains(name))
+        .collect::<Vec<_>>();
+    let binaries = MIRI_SPEC
+        .bin_targets
+        .iter()
+        .copied()
+        .filter(|(owner, _)| selected.contains(owner))
+        .collect::<Vec<_>>();
+    run(&MiriSpec {
+        lib_packages: &libraries,
+        bin_targets: &binaries,
+    })
+}
 
 pub(super) fn validate_packages(selected: &[String]) -> Result {
     for package in selected {

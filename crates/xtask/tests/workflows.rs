@@ -112,6 +112,22 @@ fn test_jobs_share_a_bounded_cache_and_reuse_the_restored_key() -> Result {
 }
 
 #[test]
+fn miri_consumes_the_affected_package_union() -> Result {
+    in_order(
+        CI,
+        &[
+            "  scope:",
+            "packages: ${{ steps.plan.outputs.packages }}",
+            "  miri:",
+            "if: needs.scope.outputs.miri == 'true'",
+            "PACKAGES: ${{ join(fromJSON(needs.scope.outputs.packages), ',') }}",
+            r#"cargo ub-check --isolated --packages="$PACKAGES" ${{ github.event_name == 'pull_request' && !inputs.full-quality && '--quick' || '' }}"#,
+            "  native-media:",
+        ],
+    )
+}
+
+#[test]
 fn nightly_and_native_sdk_publish_only_after_success() -> Result {
     for (job, restore, producer) in [
         ("  miri:", "restore", "miri-provision"),
