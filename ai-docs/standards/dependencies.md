@@ -2,15 +2,14 @@
 
 ## 版本基线
 
-日常工具链遵循 Aoidos-Games 统一设计：`rust-toolchain.toml` 固定 Rust `1.100.1`、`rustfmt` 与 `clippy`；workspace 使用 Rust 2024 与 `resolver = "3"`。
+工具链、最低 Rust 版本与配置见[工具链](toolchain.md)。本仓的 `yuki-platform` 与 `yuki-xtask` 共用[根清单](../../Cargo.toml)中的完整 Git 提交和精确包版本，保持默认 feature。两者采用 Apache-2.0，最低 Rust 版本与本仓一致。更新时同步 [CI](ci.md) 中的共享 Action 和 [Cargo.lock](../../Cargo.lock)，并与直接消费同一上游的产品仓核对解析来源。
 
-| Crate | 直接依赖 | 约束与用途 |
-| --- | --- | --- |
-| `aoidos-platform` | 默认无 | 禁止非可选依赖。可选 OS 绑定与工具发现使用 `rustix`、`libc`、`windows-sys` 和 `cc`，见[平台契约](../architecture/platform.md)。 |
-| `aoidos-foundation` | [`glam` 精确版本](../../crates/aoidos-foundation/Cargo.toml) | MIT 或 Apache-2.0，与 `aoidos-historia` 锁定的 Bevy `0.20.1`（`bevy_math`）解析的 `glam` 版本严格对齐，并在 `.github/dependabot.yml` 锁定防误升。 |
-| `aoidos-media` | `aoidos-platform` | 默认零第三方 Rust 依赖；可选 `native-ffmpeg` / `native-libass` 仅链接 `aoidos-sdk` v1.0.0 起同 Release 的组件化动态库，不引入 Cargo 原生依赖。 |
-| `aoidos-xtask` | `aoidos-platform`、`serde_json`、可选 `sha2` | JSON 解析使用默认 feature（MSRV 1.71），`download` 使用无默认 feature 的 SHA-256 实现（MSRV 1.88）。两者均为 MIT 或 Apache-2.0，见[清单](../../crates/aoidos-xtask/Cargo.toml)。 |
-| `xtask` | `aoidos-xtask` | 工作区命令入口。 |
+| 成员 | 直接依赖与约束 |
+| --- | --- |
+| `aoidos-platform` | 默认只依赖 `yuki-platform`。[平台契约](../architecture/platform.md)列出可选的 OS 能力及 feature 透传。 |
+| `aoidos-foundation` | [精确锁定 glam](../../crates/aoidos-foundation/Cargo.toml)（MIT 或 Apache-2.0），与下游 Bevy 的 `bevy_math` 对齐。Dependabot 不自动提升其主、次版本。 |
+| `aoidos-media` | 默认只依赖 `yuki-platform`。可选原生 feature 使用 SDK 动态库，不增加 Cargo 依赖。 |
+| `xtask` | 工程入口复用 `yuki-xtask`，测试通过 `yuki-platform` 管理暂存目录。 |
 
 ## 依赖准入原则
 

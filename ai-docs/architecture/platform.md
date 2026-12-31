@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `host` | 重导出 `yuki_platform::host` | `HostOs`、`HOST_OS`、`HOST_ARCH`、`HOST_OS_NAME`、`HOST_USES_MSVC_ABI`、`executable_name`、`executable_extension_matches`。 |
 | `process` | 重导出 `yuki_platform::process` | `spawn_background`、`forwarded_exit_code`、`exec_or_wait`、`run_with_timeout`。 |
-| `path` | 本仓 + 重导出设备名校验 | `PortablePath`（`join` / `join_to` 预分配容量）、`PortablePathError`、`display_portable_path`；`is_dos_device_name`、`is_windows_device_name` 重导出自 `yuki_platform`。 |
+| `path` | 本仓 + 重导出设备名校验 | `PortablePath`（已规范的相对路径校验后直接复制，其余输入按路径段折叠 `.` 与重复分隔符，拒绝绝对路径与 `..`）、`PortablePathError`、`display_portable_path`；`is_dos_device_name`、`is_windows_device_name` 重导出自 `yuki_platform`。 |
 | `fs` | 本仓 + 重导出权限与身份 | `ContainmentError`、`FileLock`、`canonical_directory`、`contained_path`、`same_canonical_path`、`exists_without_following`、`remove_file_if_exists`、`remove_dir_all_if_exists`、`write_atomic_replace`；`FileIdentity`、`file_identity`、`set_unix_mode`、`create_dir_with_unix_mode` 重导出自 `yuki_platform`。 |
 | `text` | 本仓 | `normalize_line_endings`：纯 LF 时返回 `Cow::Borrowed` 零分配；包含 `\r` 时按字节切片批量拷贝，避免逐字符 UTF-8 解码。 |
 | `dirs` | 本仓 | `config_dir`、`data_dir`、`cache_dir` 与可注入查询的 `*_for` 版本。 |

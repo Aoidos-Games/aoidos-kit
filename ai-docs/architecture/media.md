@@ -1,6 +1,6 @@
 # 媒体适配 `aoidos-media`
 
-`aoidos-media` 是 L2 媒体适配 crate，默认仅依赖 `aoidos-platform`，提供不泄漏 FFmpeg 或 `libass` C 类型的纯安全 Rust API。所有 `unsafe` 与裸指针收口在 `src/ffi/`，仅在启用 `native-ffmpeg` 或 `native-libass` 时编译；不使用 `cxx`，也不要求消费方安装 `libclang` 或 C++ 编译器。
+`aoidos-media` 是 L2 媒体适配 crate，默认仅依赖 `yuki-platform`，提供不泄漏 FFmpeg 或 `libass` C 类型的纯安全 Rust API。所有 `unsafe` 与裸指针收口在 `src/ffi/`，仅在启用 `native-ffmpeg` 或 `native-libass` 时编译；不使用 `cxx`，也不要求消费方安装 `libclang` 或 C++ 编译器。
 
 ## SDK v1.0.0 组件运行时
 
@@ -13,7 +13,7 @@
 | `libass` | ISC ASS/SSA 字幕光栅化库 |
 | `harfbuzz`、`freetype`、`fribidi` | `libass` 的文本塑形、字形光栅化与双向文本依赖 |
 
-Linux x64 的 `libass` 组件启用了 Fontconfig，但 SDK 归档不包含 `libfontconfig.so.1` 或字体。运行 `native-libass` 前需安装 `libfontconfig1` 运行时及至少一种可用字体；其他平台使用各自的系统字体提供器。
+Linux x64 的 v1.0.0 组件要求宿主提供 `libicuuc.so.74`、`libva.so.2` 和 `libva-drm.so.2`。`libass` 使用 Fontconfig，另需 `libfontconfig.so.1` 和至少一种可用字体。其他平台使用各自的系统字体提供器。
 
 消费方从 `manifest.json` 取得匹配 `win-x64`、`linux-x64` 或 `macos-arm64` 的归档名与 SHA-256，校验后把各组件内的 `bin/`、`lib/`、`include/` 等目录合并到同一个前缀。`AOIDOS_SDK_DIR` 指向该组装前缀；`AOIDOS_SDK_MEDIA_LIB_DIR` 可显式覆盖构建脚本使用的链接库目录。Windows 运行时优先查找 `bin/`，Unix 平台动态库位于 `lib/`。
 
@@ -40,7 +40,7 @@ sha256 = "630bdaf04b5fe981298c3304ae3248be336d27b4eed71b4ecb824a1536ec94b0"
 
 - 帧 `Pts` 与 `seek` 参数都以容器起点为零点，音视频共享同一参考点并保留轨道间时间差。
 - 播放模式使用独立音视频游标，两条轨道各自推进到 EOF；较短轨道结束后不会截断长轨尾部。
-- `AiPrefetch` 只解码音频，并保留源采样率与声道数；调用方可转换为 16 kHz 单声道 PCM。
+- `AiPrefetch` 只解码音频，并保留源采样率与声道数；调用方可通过 [`AudioPcmChunk`](../../crates/aoidos-media/src/types/pcm.rs) 转成 16 kHz 单声道 PCM，保持原时间戳。目标格式的已有缓冲区可直接移交。其他格式按帧取声道均值，按线性插值重采样，整数倍降采样按固定步长取帧。非空输入的输出帧数四舍五入且至少为 1。采样率或声道数为零、样本未按声道对齐时返回 `UnsupportedFormat`。
 - ABI 1 最多探测各一条音视频流，未提供语言和字幕轨信息。`language = None` 和空的 `subtitle_streams` 无法证明源文件没有相应元数据。
 - 当前 C99 桥输出 CPU RGBA8 视频帧与交错 `f32` PCM，`HwAccelPolicy` 表达调用方偏好并保证软件解码兜底。
 

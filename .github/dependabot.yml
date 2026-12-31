@@ -13,3 +13,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      yuki-kit:
+        patterns: ["Yuki-Nagori/yuki-kit/.github/actions/*"]

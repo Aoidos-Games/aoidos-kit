@@ -92,6 +92,60 @@ fn audio_conversion_resamples_single_sample_and_multichannel_frames() -> Result<
 }
 
 #[test]
+fn resampling_keeps_frame_positions_and_rounds_tail_length() -> Result<(), MediaError> {
+    // 整数步长的尾帧按输出长度四舍五入。8 kHz 会反复使用同一对源帧。
+    for (sample_rate, frames, expected) in [
+        (32_000, 5, &[0.0, 0.25, 0.5][..]),
+        (48_000, 7, &[0.0, 0.375]),
+        (48_000, 8, &[0.0, 0.375, 0.75]),
+        (96_000, 8, &[0.0]),
+        (24_000, 6, &[0.0, 0.1875, 0.375, 0.5625]),
+        (8_000, 3, &[0.0, 0.0625, 0.125, 0.1875, 0.25, 0.25]),
+    ] {
+        for channels in [1, 2, 4] {
+            let chunk = AudioPcmChunk {
+                pts: Pts::from_micros(1234),
+                sample_rate,
+                channels,
+                samples: (0..frames)
+                    .flat_map(|i| std::iter::repeat_n(i as f32 / 8.0, usize::from(channels)))
+                    .collect(),
+            };
+            let converted = chunk.to_asr_pcm_16k_mono()?;
+            assert_eq!(converted.samples, expected);
+            assert_eq!(converted.pts, chunk.pts);
+            assert_eq!(converted, chunk.into_asr_pcm_16k_mono()?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn integer_downsampling_keeps_zero_weight_interpolation_semantics() -> Result<(), MediaError> {
+    let mono = AudioPcmChunk {
+        pts: Pts::ZERO,
+        sample_rate: 32_000,
+        channels: 1,
+        samples: vec![-0.0, 1.0, -0.0, -1.0, 0.5, f32::INFINITY, 0.5, f32::NAN],
+    }
+    .into_asr_pcm_16k_mono()?;
+    assert_eq!(mono.samples[0].to_bits(), 0.0_f32.to_bits());
+    assert_eq!(mono.samples[1].to_bits(), (-0.0_f32).to_bits());
+    assert!(mono.samples[2].is_nan() && mono.samples[3].is_nan());
+
+    // 有限样本在混音时也可能溢出，不能只检查各声道是否有限。
+    let stereo = AudioPcmChunk {
+        pts: Pts::ZERO,
+        sample_rate: 32_000,
+        channels: 2,
+        samples: vec![0.5, 0.5, f32::MAX, f32::MAX],
+    }
+    .into_asr_pcm_16k_mono()?;
+    assert!(stereo.samples[0].is_nan());
+    Ok(())
+}
+
+#[test]
 fn media_errors_expose_io_as_source_and_keep_variant_messages() {
     let io_error = MediaError::from(io::Error::new(io::ErrorKind::NotFound, "clip.mkv"));
     assert_eq!(io_error.to_string(), "媒体 I/O 错误：clip.mkv");

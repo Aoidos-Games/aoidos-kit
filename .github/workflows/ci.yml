@@ -50,7 +50,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
 
       - name: Compute layered L1/L2 test scope
         id: plan
@@ -96,12 +96,12 @@ jobs:
           persist-credentials: false
 
       - id: rust
-        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           components: "rustfmt"
 
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-check
 
@@ -113,7 +113,7 @@ jobs:
           cargo fetch --locked --target "${host:?}"
 
       - if: github.ref == 'refs/heads/main'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           mode: save
           save-downloads: "true"
@@ -121,7 +121,7 @@ jobs:
 
       - id: deny
         if: runner.os == 'Linux'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           tool: cargo-deny
 
@@ -130,7 +130,7 @@ jobs:
         run: cargo provision --quality
 
       - if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           tool: cargo-deny
           mode: save
@@ -144,7 +144,7 @@ jobs:
         run: cargo dependency-audit
 
       - if: github.ref == 'refs/heads/main'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-check
           mode: save
@@ -163,16 +163,16 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           components: "clippy"
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-clippy
       - run: cargo lint clippy --package "${{ matrix.package }}" --check
       - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-clippy
           mode: save
@@ -191,14 +191,27 @@ jobs:
     timeout-minutes: 45
     steps: &tests
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-test
+      - id: sccache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-sccache@062d71e5af5fd088141829ed5a54e9a0571c85ff
+        with:
+          profile: debug
+          selection: ${{ matrix.package }}
+          pool: workspace
+          size: 128M
       - run: cargo test-rust "${{ matrix.package }}"
+      - if: success()
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-sccache@062d71e5af5fd088141829ed5a54e9a0571c85ff
+        with:
+          mode: save
+          key: ${{ steps.sccache.outputs.key }}
+          cache-hit: ${{ steps.sccache.outputs.cache-hit }}
       - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@91ad94673447dcf4463fb9b5e417443d4750df52
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-test
           mode: save
@@ -229,21 +242,25 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
       - id: nightly
         run: cargo provision --miri --cache-info >> "$GITHUB_OUTPUT"
       - id: restore
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: Yuki-Nagori/yuki-kit/.github/actions/path-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           key: ${{ steps.nightly.outputs.key }}
           path: ${{ steps.nightly.outputs.path }}
-      - run: cargo provision --miri
+      - id: miri-provision
+        run: cargo provision --miri
       - if: >-
           steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' &&
           contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
         continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: Yuki-Nagori/yuki-kit/.github/actions/path-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
+          mode: save
+          cache-hit: ${{ steps.restore.outputs.cache-hit }}
+          ready: ${{ steps.miri-provision.outcome == 'success' }}
           key: ${{ steps.nightly.outputs.key }}
           path: ${{ steps.nightly.outputs.path }}
       - name: Run Miri on workspace crates
@@ -252,12 +269,18 @@ jobs:
   native-media:
     needs: [scope]
     if: ${{ inputs.full-quality || contains(fromJSON(needs.scope.outputs.packages), 'aoidos-media') }}
-    name: Native media regression (macOS arm64)
-    runs-on: macos-26
+    name: Native media regression (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.full-quality && '["ubuntu-24.04","macos-26"]' || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      SDK_TARGET: ${{ matrix.runner == 'macos-26' && 'macos-arm64' || 'linux-x64' }}
     timeout-minutes: 20
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@91ad94673447dcf4463fb9b5e417443d4750df52
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
 
       - name: Fetch SDK v1.0.0 fixtures
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -268,13 +291,34 @@ jobs:
           path: target/sdk-source
           persist-credentials: false
 
+      - id: runtime
+        if: runner.os == 'Linux'
+        name: Check Linux media libraries and fonts
+        shell: bash
+        run: |
+          missing=()
+          for package in libicu74 libva2 libva-drm2; do
+            if [[ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null)" != installed ]]; then
+              missing+=("$package")
+            fi
+          done
+          if ! command -v fc-match >/dev/null || [[ ! -r "$(fc-match -f '%{file}' sans-serif)" ]]; then
+            missing+=(fontconfig fonts-dejavu-core)
+          fi
+          echo "packages=${missing[*]}" >> "$GITHUB_OUTPUT"
+      - if: steps.runtime.outputs.packages != ''
+        uses: ./.github/actions/linux-apt-install
+        with:
+          packages: ${{ steps.runtime.outputs.packages }}
+
       - id: sdk-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: Yuki-Nagori/yuki-kit/.github/actions/path-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           path: ${{ runner.temp }}/media-sdk
-          key: aoidos-sdk-media-macos-arm64-${{ hashFiles('.github/scripts/media-macos-arm64.sha256') }}
+          key: &sdk-key aoidos-sdk-media-${{ env.SDK_TARGET }}-${{ hashFiles(format('.github/scripts/media-{0}.sha256', env.SDK_TARGET)) }}
 
-      - name: Verify SDK archives and run native tests
+      - id: native-sdk
+        name: Verify SDK archives and run native tests
         shell: bash
         env:
           AOIDOS_AV1_FIXTURE_DIR: ${{ github.workspace }}/target/sdk-source/media-bridge/tests/fixtures
@@ -286,25 +330,36 @@ jobs:
             mkdir -p "$AOIDOS_SDK_DIR"
             (
               cd "$RUNNER_TEMP"
-              checksums="$GITHUB_WORKSPACE/.github/scripts/media-macos-arm64.sha256"
+              checksums="$GITHUB_WORKSPACE/.github/scripts/media-$SDK_TARGET.sha256"
               while read -r _ archive; do
                 curl --fail --location --retry 3 --output "$archive" \
                   "https://github.com/Aoidos-Games/aoidos-sdk/releases/download/v1.0.0/$archive"
               done < "$checksums"
-              shasum -a 256 -c "$checksums"
+              if [[ "$RUNNER_OS" == Linux ]]; then
+                sha256sum -c "$checksums"
+              else
+                shasum -a 256 -c "$checksums"
+              fi
               while read -r _ archive; do
                 tar -xzf "$archive" --strip-components=1 -C "$AOIDOS_SDK_DIR"
               done < "$checksums"
             )
           fi
-          export RUSTFLAGS="-C link-arg=-Wl,-rpath,$AOIDOS_SDK_DIR/lib"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export LD_LIBRARY_PATH="$AOIDOS_SDK_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          else
+            export RUSTFLAGS="-C link-arg=-Wl,-rpath,$AOIDOS_SDK_DIR/lib"
+          fi
           cargo test --locked -p aoidos-media --all-features -- --include-ignored
 
       - if: >-
           steps.sdk-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' &&
           contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name)
         continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: Yuki-Nagori/yuki-kit/.github/actions/path-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
+          mode: save
+          cache-hit: ${{ steps.sdk-cache.outputs.cache-hit }}
+          ready: ${{ steps.native-sdk.outcome == 'success' }}
           path: ${{ runner.temp }}/media-sdk
-          key: aoidos-sdk-media-macos-arm64-${{ hashFiles('.github/scripts/media-macos-arm64.sha256') }}
+          key: *sdk-key

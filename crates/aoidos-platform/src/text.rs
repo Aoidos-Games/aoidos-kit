@@ -7,7 +7,7 @@ use std::borrow::Cow;
 /// 不包含 `\r` 时零分配直接借用原字符串；包含 `\r` 时按切片批量拷贝，避免逐字符 UTF-8 解码。
 pub fn normalize_line_endings(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
-    let Some(first_cr) = bytes.iter().position(|&b| b == b'\r') else {
+    let Some(first_cr) = input.find('\r') else {
         return Cow::Borrowed(input);
     };
     let mut output = String::with_capacity(input.len());
@@ -21,10 +21,13 @@ pub fn normalize_line_endings(input: &str) -> Cow<'_, str> {
         } else {
             cr + 1
         };
-        let Some(offset) = bytes[start..].iter().position(|&b| b == b'\r') else {
+        if bytes.get(start) == Some(&b'\r') {
+            cr = start;
+        } else if let Some(offset) = input[start..].find('\r') {
+            cr = start + offset;
+        } else {
             break;
-        };
-        cr = start + offset;
+        }
     }
     output.push_str(&input[start..]);
     Cow::Owned(output)
